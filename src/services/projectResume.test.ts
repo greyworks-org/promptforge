@@ -228,6 +228,21 @@ describe('VS Code project resume', () => {
     expect(launches).toHaveLength(0);
   });
 
+  it('does not execute an externally recovered historical session', async () => {
+    const session = await activeSession();
+    await appendSessionEvent(projectId, session.id, 'runtime_launch', 'OpenCode start requested.', 'opencode');
+    await runner.execute(
+      `UPDATE execution_sessions SET status = ?, recovery_reason = ? WHERE id = ?`,
+      ['external', 'Repository advanced outside PromptForge.', session.id],
+    );
+
+    const outcome = await resumeCurrentProject(repoPath);
+
+    expect(outcome.status).toBe('no-active-task');
+    expect(outcome.sessionId).toBeNull();
+    expect(launches).toHaveLength(0);
+  });
+
   it('never executes a blocked task and surfaces the blocker', async () => {
     const session = await activeSession();
     await appendSessionEvent(

@@ -153,6 +153,46 @@ describe('project intelligence derivation', () => {
     expect(document.constraints.map((item) => item.statement)).toContain('Preserve the existing worker contract.');
   });
 
+  it('treats repository-backed implementation as verification-only remaining work', () => {
+    const document = deriveProjectIntelligence(bundle({
+      tasks: [{
+        compilationId: 'comp-implemented',
+        taskId: 'TASK-2026-1002',
+        objective: 'Show the account configuration state on the dashboard.',
+        acceptanceCriteria: ['The dashboard shows the unconfigured account state.'],
+        outOfScope: [],
+        constraints: [],
+        status: 'implementation-present',
+        verificationEvidence: [],
+        implementationEvidence: ['commit abc123: show account configuration state on dashboard'],
+      }],
+    }));
+
+    expect(document.remaining.map((item) => item.statement)).toEqual([
+      'Verification only: The dashboard shows the unconfigured account state.',
+    ]);
+    expect(document.recommendation?.intent).toBe('Verify the implemented work: The dashboard shows the unconfigured account state.');
+    expect(document.recommendation?.intent).not.toContain('Complete the next remaining item');
+  });
+
+  it('keeps current authority ahead of conflicting historical planning material', () => {
+    const document = deriveProjectIntelligence(bundle({
+      documents: [{
+        path: 'docs/product-v2/README.md',
+        authority: 'current',
+        content: '# Product v2 Authority\n\nStatus: canonical current product direction\n\n## Next Implementation Milestone\n\nBuild the current answer-governance contract.',
+      }, {
+        path: 'docs/decisions/legacy-plan.md',
+        authority: 'historical',
+        content: '# Historical plan\n\n## Next\n\n- Rebuild the retired dashboard integration.',
+      }],
+    }));
+
+    expect(document.remaining.map((item) => item.statement)).toContain('Build the current answer-governance contract.');
+    expect(document.remaining.map((item) => item.statement).join('\n')).not.toContain('retired dashboard');
+    expect(document.recommendation?.intent).toContain('current answer-governance contract');
+  });
+
   it('never marks repository changes or repository claims as verified', () => {
     const document = deriveProjectIntelligence(bundle({
       documents: [readme],

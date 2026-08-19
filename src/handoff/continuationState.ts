@@ -1,8 +1,9 @@
 import type { MemoryRecord } from '../db/repos/projectMemory';
 import type { TaskSpec } from '../schemas/taskspec';
 import type { GitSnapshot } from '../services/gitState';
-import { deriveFunctionalVerificationPlan } from '../services/verification';
+import { deriveFunctionalVerificationPlan, isVisualReviewApplicable } from '../services/verification';
 import type { ExecutionSession, SessionEvent, SessionRuntime, RuntimeBinding } from '../sessions/types';
+import { reconcileRepositoryTask } from '../intelligence/taskReconciliation';
 import { filterHandoffPaths } from './metadata';
 import { deriveWipAlignment, type WipAlignment, type WipMode } from './wipReconciliation';
 
@@ -136,6 +137,19 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
   const files = changedFiles(git);
   const completion = completionMetadata(events);
   const items = taskItems(task);
+  const currentHead = git.head?.hash ?? null;
+  const observedHead = session?.lastKnownHead
+    ?? (memory.semanticContext?.status === 'fresh' ? memory.semanticContext.snapshot?.head_commit ?? null : null);
+  const taskBaseline = session?.baseCommit ?? observedHead;
+  const implementation = task === null
+    ? { implementationPresent: false, evidence: [] }
+    : reconcileRepositoryTask(
+        memory.projectId,
+        task,
+        git,
+        taskBaseline,
+        memory.semanticContext?.status === 'fresh' ? memory.semanticContext.snapshot : null,
+      );
   const persistedCompleted = unique([
     ...(session?.state.completed ?? []),
     ...completion.verified,
@@ -148,9 +162,17 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
     ...persistedCompleted,
     ...verifiedItems,
   ]);
-  const remaining = items.filter((item) => !verifiedItems.includes(item));
-  const semantic = memory.semanticContext?.status === 'fresh' ? memory.semanticContext.snapshot : null;
+  const unresolvedItems = items.filter((item) => !verifiedItems.includes(item));
+  const remaining = implementation.implementationPresent
+    ? unresolvedItems.map((item) => `Verification only: ${item}`)
+    : unresolvedItems;
+  const semantic = memory.semanticContext?.status === 'fresh'
+    && memory.semanticContext.snapshot?.project_id === memory.projectId
+    && memory.semanticContext.snapshot.head_commit === currentHead
+      ? memory.semanticContext.snapshot
+      : null;
   const unverified = unique([
+    ...implementation.evidence.map((item) => `Current repository implementation evidence (UNVERIFIED): ${item}`),
     ...(semantic?.observed_completed ?? []).map((item) => `Observed repository progress (UNVERIFIED): ${item}`),
     ...(semantic?.observed_partial ?? []).map((item) => `Observed partial progress (UNVERIFIED): ${item}`),
     ...(files.length > 0 ? [`Repository changes (UNVERIFIED): ${files.join(', ')}`] : []),
@@ -184,9 +206,6 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
     modelId: targetBinding.modelId ?? (input.target === undefined ? session?.binding.modelId ?? task?.target_model ?? null : null),
     modelRef: targetBinding.modelRef ?? (input.target === undefined ? session?.binding.modelRef ?? null : null),
   };
-  const observedHead = session?.lastKnownHead
-    ?? (memory.semanticContext?.status === 'fresh' ? memory.semanticContext.snapshot?.head_commit ?? null : null);
-  const currentHead = git.head?.hash ?? null;
   const headChanged = git.isRepo && observedHead !== null && currentHead !== null && observedHead !== currentHead;
   const dirtyRepository = git.uncommitted.staged.length > 0
     || git.uncommitted.unstaged.length > 0
@@ -211,6 +230,8 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
       ? 'blocked'
       : completion.outcome === 'NEEDS HUMAN REVIEW'
         ? 'needs human review'
+        : implementation.implementationPresent && task !== null && isVisualReviewApplicable(task)
+          ? 'needs human review'
         : externalChange
           ? 'needs reconciliation'
           : 'active';
@@ -219,6 +240,8 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
     ? 'TASK COMPLETE — run/use Verify & complete or start a new Compiler task.'
     : blockers.length > 0
       ? `Resolve or document the blocker first: ${blockers[0]}`
+      : implementation.implementationPresent
+        ? `${taskStatus === 'needs human review' ? 'NEEDS HUMAN REVIEW — ' : ''}${externalChange ? 'PROJECT CHANGED OUTSIDE CURRENT SESSION — Reconciled against the current repository. ' : ''}Implementation is present at the current HEAD. Verify only the outstanding acceptance evidence before changing code: ${unresolvedItems[0] ?? 'run the applicable completion checks.'}`
       : taskStatus === 'needs human review'
         ? 'NEEDS HUMAN REVIEW — the completion gate requires a human review decision before further execution.'
         : taskStatus === 'needs reconciliation'
@@ -246,7 +269,9 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
     ...(task?.quality_profile?.anti_slop ?? []),
     ...(task?.out_of_scope ?? []).map((item) => `Out of scope: ${item}`),
     ...(task?.stop_conditions ?? []).map((item) => `Stop condition: ${item}`),
-    ...(task?.scope ?? []).filter((item) => !isSatisfied(item, verifiedCompleted)),
+    ...(implementation.implementationPresent
+      ? ['Current repository evidence indicates the implementation exists; do not reimplement it. Perform only outstanding verification.']
+      : (task?.scope ?? []).filter((item) => !isSatisfied(item, verifiedCompleted))),
     ...(adoptingWip ? ['Finish or explicitly park the live work-in-progress before resuming archived TaskSpec work.'] : []),
   ]);
 

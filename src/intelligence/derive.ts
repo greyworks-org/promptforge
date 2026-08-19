@@ -24,9 +24,11 @@ export interface IntelligenceDocumentSource {
   /** Repository-relative path; also used as the evidence reference. */
   path: string;
   content: string;
+  /** Current authority outranks supporting material; historical sources are fallback context only. */
+  authority?: 'current' | 'supporting' | 'historical';
 }
 
-export type TaskEvidenceStatus = 'verified' | 'active' | 'unverified';
+export type TaskEvidenceStatus = 'verified' | 'implementation-present' | 'active' | 'unverified';
 
 export interface TaskEvidence {
   compilationId: string;
@@ -38,6 +40,7 @@ export interface TaskEvidence {
   constraints: string[];
   status: TaskEvidenceStatus;
   verificationEvidence: string[];
+  implementationEvidence?: string[];
 }
 
 export interface IntelligenceEvidenceBundle {
@@ -191,6 +194,9 @@ function bulletsUnder(
       for (const bullet of section.bullets.slice(0, 12)) {
         facts.push(fact(bullet, [reference]));
       }
+      for (const paragraph of section.paragraphs.slice(0, 4)) {
+        facts.push(fact(paragraph, [reference]));
+      }
     }
   }
   return facts;
@@ -222,12 +228,13 @@ function markedStatements(
 function productSummary(documents: IntelligenceDocumentSource[]): { summary: string; evidence: string } | null {
   const priority = ['README.md', 'README', 'AGENTS.md', 'CLAUDE.md', 'PRODUCT_SPEC.md', 'docs/PROJECT_STATE.md'];
   const ordered = [
+    ...documents.filter((document) => document.authority === 'current'),
     ...priority.flatMap((name) => documents.filter((document) => document.path === name)),
-    ...documents.filter((document) => !priority.includes(document.path)),
+    ...documents.filter((document) => document.authority !== 'current' && !priority.includes(document.path)),
   ];
   for (const document of ordered) {
     for (const section of parseSections(document.content)) {
-      const paragraph = section.paragraphs.find((item) => item.length >= 40);
+      const paragraph = section.paragraphs.find((item) => item.length >= 40 && !/^(?:status|version|updated|authority)\s*:/i.test(item));
       if (paragraph !== undefined) {
         return { summary: paragraph.slice(0, 1200), evidence: `document:${document.path}` };
       }
@@ -249,6 +256,29 @@ function repositoryClaims(documents: IntelligenceDocumentSource[]): Array<Intell
     }
   }
   return facts;
+}
+
+function currentProjectDocuments(documents: IntelligenceDocumentSource[]): IntelligenceDocumentSource[] {
+  const hasCurrentAuthority = documents.some((document) => document.authority === 'current');
+  const eligible = hasCurrentAuthority
+    ? documents.filter((document) => document.authority !== 'historical')
+    : documents;
+  return [...eligible].sort((a, b) => {
+    const rank = (document: IntelligenceDocumentSource): number => document.authority === 'current' ? 0 : document.authority === 'supporting' ? 1 : 2;
+    return rank(a) - rank(b);
+  });
+}
+
+function currentDirectionDocuments(documents: IntelligenceDocumentSource[]): IntelligenceDocumentSource[] {
+  const current = documents.filter((document) => document.authority === 'current');
+  return current.length > 0 ? current : currentProjectDocuments(documents);
+}
+
+function currentConstraintDocuments(documents: IntelligenceDocumentSource[]): IntelligenceDocumentSource[] {
+  const current = documents.filter((document) => document.authority === 'current');
+  if (current.length === 0) return currentProjectDocuments(documents);
+  const stableGuidance = documents.filter((document) => /^(?:AGENTS|CLAUDE|QWEN|CODEX)\.md$/i.test(document.path));
+  return [...current, ...stableGuidance];
 }
 
 function openRepositoryItems(documents: IntelligenceDocumentSource[]): Array<IntelligenceFact | null> {
@@ -293,10 +323,15 @@ function recommend(document: ProjectIntelligenceDocument, project: IntelligenceE
   }
   const remaining = document.remaining[0];
   if (remaining !== undefined) {
+    const verificationOnly = remaining.statement.startsWith('Verification only: ');
     return {
       basis: 'remaining-task-item',
-      intent: `Complete the next remaining item: ${remaining.statement}`,
-      rationale: 'This item is recorded as outstanding and nothing blocks it.',
+      intent: verificationOnly
+        ? `Verify the implemented work: ${remaining.statement.slice('Verification only: '.length)}`
+        : `Complete the next remaining item: ${remaining.statement}`,
+      rationale: verificationOnly
+        ? 'Current repository evidence shows the implementation exists; only acceptance evidence remains outstanding.'
+        : 'This item is recorded as outstanding and nothing blocks it.',
       evidence: remaining.evidence,
     };
   }
@@ -324,6 +359,9 @@ function recommend(document: ProjectIntelligenceDocument, project: IntelligenceE
 export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): ProjectIntelligenceDocument {
   const { documents, memory, git, tasks, continuation, project } = bundle;
   const document = emptyIntelligenceDocument();
+  const currentDocuments = currentProjectDocuments(documents);
+  const directionDocuments = currentDirectionDocuments(documents);
+  const constraintDocuments = currentConstraintDocuments(documents);
 
   const evidenceInventory = new Set<string>();
   for (const source of documents) evidenceInventory.add(`document:${source.path}`);
@@ -337,11 +375,11 @@ export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): P
   if (memory.currentPhase !== null) evidenceInventory.add('memory:currentPhase');
   if (project.currentMilestone !== null) evidenceInventory.add('project:currentMilestone');
 
-  const identity = productSummary(documents);
+  const identity = productSummary(currentDocuments);
   document.product = identity?.summary ?? null;
 
   document.architecture = collect([
-    ...bulletsUnder(documents, ARCHITECTURE_HEADING, ARCHITECTURE_DOCUMENT),
+    ...bulletsUnder(currentDocuments, ARCHITECTURE_HEADING, ARCHITECTURE_DOCUMENT),
     ...memory.stack.map((item) => fact(`Stack: ${item}`, ['memory:stack'])),
     ...bundle.contextDocuments
       .filter((item) => item.summary !== null && item.summary.trim() !== '')
@@ -349,7 +387,7 @@ export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): P
   ]);
 
   document.constraints = collect([
-    ...bulletsUnder(documents, CONSTRAINT_HEADING),
+    ...bulletsUnder(constraintDocuments, CONSTRAINT_HEADING),
     ...tasks.flatMap((task) => task.constraints.map((item) => fact(item, [`taskspec:${task.taskId}`]))),
     ...(continuation?.scopeConstraints ?? []).map((item) => fact(
       item,
@@ -358,8 +396,8 @@ export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): P
   ]);
 
   document.nonGoals = collect([
-    ...bulletsUnder(documents, NON_GOAL_HEADING),
-    ...markedStatements(documents, NON_GOAL_MARKER, true),
+    ...bulletsUnder(directionDocuments, NON_GOAL_HEADING),
+    ...markedStatements(directionDocuments, NON_GOAL_MARKER, true),
     ...tasks.flatMap((task) => task.outOfScope.map((item) => fact(`Out of scope: ${item}`, [`taskspec:${task.taskId}`]))),
   ]);
 
@@ -371,7 +409,7 @@ export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): P
   document.milestones = collect([
     ...(project.currentMilestone === null ? [] : [fact(`Active milestone: ${project.currentMilestone}`, ['project:currentMilestone'])]),
     ...(memory.currentPhase === null ? [] : [fact(`Current phase: ${memory.currentPhase}`, ['memory:currentPhase'])]),
-    ...bulletsUnder(documents, MILESTONE_HEADING).slice(0, 8),
+    ...bulletsUnder(directionDocuments, MILESTONE_HEADING).slice(0, 8),
   ]);
 
   // Only PromptForge-side verification proves completion.
@@ -391,16 +429,22 @@ export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): P
           `Repository changes are present and UNVERIFIED: ${repositoryChanges.slice(0, 12).join(', ')}`,
           [`git:${git.head?.hash ?? 'working-tree'}`],
         )]),
-    ...repositoryClaims(documents),
+    ...repositoryClaims(directionDocuments),
     ...tasks
       .filter((task) => task.status === 'unverified')
       .map((task) => fact(`Task work exists without verification evidence (UNVERIFIED): ${task.objective}`, [`taskspec:${task.taskId}`])),
+    ...tasks
+      .filter((task) => task.status === 'implementation-present')
+      .map((task) => fact(
+        `Implementation is present in the current repository; verification remains: ${task.objective}`,
+        [`taskspec:${task.taskId}`, ...(task.implementationEvidence ?? []).map((item) => `repository:${item}`)],
+      )),
   ]);
 
   document.blocked = collect([
     ...memory.blockers.map((item) => fact(item.text, ['memory:blockers'])),
     ...(continuation?.blockers ?? []).map((item) => fact(item, ['memory:blockers'])),
-    ...bulletsUnder(documents, BLOCKER_HEADING),
+    ...bulletsUnder(directionDocuments, BLOCKER_HEADING),
   ]);
 
   document.remaining = collect([
@@ -411,9 +455,15 @@ export function deriveProjectIntelligence(bundle: IntelligenceEvidenceBundle): P
     ...tasks
       .filter((task) => task.status === 'active')
       .flatMap((task) => task.acceptanceCriteria.map((item) => fact(item, [`taskspec:${task.taskId}`]))),
-    ...openRepositoryItems(documents),
-    ...bulletsUnder(documents, REMAINING_HEADING),
-    ...markedStatements(documents, INCOMPLETE_MARKER, false),
+    ...tasks
+      .filter((task) => task.status === 'implementation-present')
+      .flatMap((task) => task.acceptanceCriteria.map((item) => fact(
+        `Verification only: ${item}`,
+        [`taskspec:${task.taskId}`, ...(task.implementationEvidence ?? []).map((evidence) => `repository:${evidence}`)],
+      ))),
+    ...openRepositoryItems(directionDocuments),
+    ...bulletsUnder(directionDocuments, REMAINING_HEADING),
+    ...markedStatements(directionDocuments, INCOMPLETE_MARKER, false),
   ]);
 
   document.evidence = [...evidenceInventory].sort().slice(0, 200);

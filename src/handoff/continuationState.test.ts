@@ -105,6 +105,42 @@ describe('derived continuation state', () => {
     expect(state.nextAction).toContain('PROJECT CHANGED OUTSIDE CURRENT SESSION');
   });
 
+  it('keeps implemented visual work verification-only when visual acceptance is missing', () => {
+    const visualTask: TaskSpec = {
+      ...task,
+      objective: 'Show the account configuration status on the dashboard.',
+      scope: ['Render the account configuration status'],
+      acceptance_criteria: ['The dashboard visually shows the unconfigured account state.'],
+      requirements: { ...task.requirements, frontend: ['Render the status in the dashboard.'] },
+      quality_profile: { visual_review: true },
+    };
+    const state = deriveContinuationState({
+      task: visualTask,
+      session: session({
+        taskId: visualTask.task_id,
+        baseCommit: 'head-old',
+        lastKnownHead: 'head-old',
+        state: { ...session().state, objective: visualTask.objective, pending: visualTask.acceptance_criteria },
+      }),
+      events: [],
+      memory,
+      git: {
+        ...git,
+        uncommitted: { staged: [], unstaged: [], untracked: [], diffStat: '' },
+        recentCommits: [{
+          hash: 'head-new',
+          subject: 'feat: show account configuration status on dashboard',
+          committedAt: '2026-08-13T00:00:00Z',
+        }],
+      },
+    });
+
+    expect(state.taskStatus).toBe('needs human review');
+    expect(state.remaining).toEqual(['Verification only: The dashboard visually shows the unconfigured account state.']);
+    expect(state.nextAction).toContain('Verify only');
+    expect(state.scopeConstraints).toContain('Current repository evidence indicates the implementation exists; do not reimplement it. Perform only outstanding verification.');
+  });
+
   it('requires reconciliation for dirty repository evidence without verifying it', () => {
     const state = deriveContinuationState({
       task, session: session({ status: 'reconciled', lastKnownHead: 'head-new' }), events: [], memory,

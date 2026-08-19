@@ -200,6 +200,10 @@ export async function listExecutionSessions(projectId: string): Promise<Executio
   return (await repo()).listByProject(projectId);
 }
 
+export function isExecutionSessionHeadStale(session: ExecutionSession, currentHead: string | null): boolean {
+  return session.lastKnownHead !== null && currentHead !== null && session.lastKnownHead !== currentHead;
+}
+
 /** Reuse the persisted session for a compilation instead of creating duplicates. */
 export async function ensureExecutionSession(input: StartSessionInput): Promise<ExecutionSession> {
   validateSessionInputOwnership(input);
@@ -210,12 +214,32 @@ export async function ensureExecutionSession(input: StartSessionInput): Promise<
   if (compilationId !== null) {
     const project = await getProject(input.projectId);
     if (project === null) throw new Error('The registered project could not be found.');
-    const existing = (await listExecutionSessions(input.projectId))
-      .find((session) => session.compilationId === compilationId);
-    if (existing) {
+    const currentGit = input.git ?? await getGitSnapshot(input.projectId, input.memory?.baseCommit ?? undefined);
+    const currentHead = currentGit.head?.hash ?? null;
+    const candidates = (await listExecutionSessions(input.projectId))
+      .filter((session) => session.compilationId === compilationId);
+    const existing = candidates.find((session) => !isExecutionSessionHeadStale(session, currentHead));
+    if (existing !== undefined) {
       validatePersistedSessionBinding(input.projectId, project.repoPath, existing, true);
       return existing;
     }
+    for (const stale of candidates.filter((session) =>
+      !['completed', 'failed'].includes(session.status) && isExecutionSessionHeadStale(session, currentHead))) {
+      validatePersistedSessionBinding(input.projectId, project.repoPath, stale, true);
+      await (await repo()).update(input.projectId, stale.id, {
+        status: 'external',
+        recoveryReason: `Superseded after the repository advanced externally from ${stale.lastKnownHead} to ${currentHead}.`,
+      });
+      await appendSessionEvent(
+        input.projectId,
+        stale.id,
+        'reconciled',
+        `Session preserved as historical after external repository advancement from ${stale.lastKnownHead} to ${currentHead}.`,
+        stale.runtime,
+        { stale_head: stale.lastKnownHead ?? '', current_head: currentHead ?? '' },
+      );
+    }
+    if (candidates.length > 0) return startExecutionSession({ ...input, git: currentGit });
   }
   return startExecutionSession(input);
 }
@@ -379,7 +403,7 @@ export function deriveExecutionSessionControls(session: ExecutionSession, events
   return {
     canStart: opencode && !terminal && !hasLaunch,
     canResume: opencode && !terminal && hasLaunch
-      && ['paused', 'interrupted', 'reconciled', 'external'].includes(session.status),
+      && ['paused', 'interrupted', 'reconciled'].includes(session.status),
     // Checkpoint knowledge is local project/session management data. It stays
     // writable after runtime completion so the user can prepare continuation.
     canCheckpoint: true,
@@ -526,6 +550,8 @@ export async function reconcileProjectSessions(projectId: string): Promise<Execu
   const project = await getProject(projectId);
   if (project === null) throw new Error('The registered project could not be found.');
   const memory = await getMemory(projectId);
+  const canonicalGit = await getGitSnapshot(projectId, memory.baseCommit ?? undefined);
+  const canonicalHead = canonicalGit.head?.hash ?? null;
   let sessions = await listExecutionSessions(projectId);
   const sessionsRepo = await repo();
 
@@ -551,13 +577,29 @@ export async function reconcileProjectSessions(projectId: string): Promise<Execu
     }
   }
 
-  for (const session of sessions.filter((item) => item.status === 'active')) {
+  for (const session of sessions.filter((item) => !['completed', 'failed', 'external'].includes(item.status))) {
     if (session.projectId !== projectId || (session.runtimeCwd !== null && session.runtimeCwd !== project.repoPath)) {
       // Keep a cross-project or stale-cwd session visible for diagnosis, but
       // do not inspect or reconcile repository state through the wrong root.
       continue;
     }
-    const git = await getGitSnapshot(projectId, session.baseCommit ?? undefined);
+    const git = await getGitSnapshot(projectId, session.lastKnownHead ?? session.baseCommit ?? undefined);
+    if (isExecutionSessionHeadStale(session, git.head?.hash ?? null)) {
+      await sessionsRepo.update(projectId, session.id, {
+        status: 'external',
+        recoveryReason: `Superseded after the repository advanced externally from ${session.lastKnownHead} to ${git.head?.hash ?? 'unknown'}.`,
+      });
+      await appendSessionEvent(
+        projectId,
+        session.id,
+        'reconciled',
+        `Session preserved as historical after external repository advancement from ${session.lastKnownHead} to ${git.head?.hash ?? 'unknown'}.`,
+        session.runtime,
+        { stale_head: session.lastKnownHead ?? '', current_head: git.head?.hash ?? '' },
+      );
+      continue;
+    }
+    if (session.status !== 'active') continue;
     const changed = session.lastKnownHead !== (git.head?.hash ?? null)
       || git.uncommitted.staged.length > 0
       || git.uncommitted.unstaged.length > 0
@@ -571,6 +613,37 @@ export async function reconcileProjectSessions(projectId: string): Promise<Execu
     await appendSessionEvent(projectId, session.id, 'reconciled', changed
       ? 'Restart reconciliation found repository evidence since the last checkpoint; review before continuing.'
       : 'Restart reconciliation found no repository changes since the last checkpoint.', session.runtime);
+  }
+  sessions = await listExecutionSessions(projectId);
+  if (memory.currentTaskId
+    && canonicalHead !== null
+    && !sessions.some((session) => session.compilationId === memory.currentTaskId
+      && !isExecutionSessionHeadStale(session, canonicalHead)
+      && !['completed', 'failed'].includes(session.status))) {
+    const compilation = await getCompilationForProject(projectId, memory.currentTaskId);
+    if (compilation?.projectId === projectId && compilation.taskspecJson) {
+      const task = taskSpecSchema.parse(JSON.parse(compilation.taskspecJson));
+      const recovered = await startExecutionSession({
+        projectId,
+        runtime: runtimeSchema.parse(task.agent_runtime),
+        task,
+        compilation,
+        memory,
+        git: canonicalGit,
+      });
+      await sessionsRepo.update(projectId, recovered.id, {
+        status: 'external',
+        recoveryReason: 'Created from current canonical repository state after an older session became stale.',
+      });
+      await appendSessionEvent(
+        projectId,
+        recovered.id,
+        'external_recovery',
+        `Current repository continuation established at ${canonicalHead}; historical sessions were preserved.`,
+        recovered.runtime,
+        { current_head: canonicalHead },
+      );
+    }
   }
   return listExecutionSessions(projectId);
 }
@@ -613,7 +686,7 @@ export async function renderSessionContinuation(projectId: string, sessionId: st
   }
   let git: GitSnapshot;
   try {
-    git = await getGitSnapshot(projectId, session.baseCommit ?? memory.baseCommit ?? undefined);
+    git = await getGitSnapshot(projectId, session.lastKnownHead ?? session.baseCommit ?? memory.baseCommit ?? undefined);
   } catch {
     git = {
       isRepo: false, head: session.lastKnownHead ? { hash: session.lastKnownHead, subject: 'last known HEAD', committedAt: session.lastActiveAt } : null,

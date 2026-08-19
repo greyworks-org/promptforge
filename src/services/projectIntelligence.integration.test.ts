@@ -68,28 +68,45 @@ const task: TaskSpec = {
 };
 
 /** Read-only project filesystem/git stub: no repository is ever written. */
-function repositoryStub(options: { changedFiles?: string[] } = {}) {
+function repositoryStub(options: {
+  changedFiles?: string[];
+  head?: string;
+  recentCommits?: Array<{ hash: string; subject: string; committedAt: string }>;
+  files?: Record<string, string>;
+} = {}) {
+  const files = options.files ?? { 'README.md': README };
   mockInvoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     if (command === 'fs_resolve_project_root') return repoPath as never;
     if (command === 'fs_list_dir') {
-      return (args?.path === '' ? [{ name: 'README.md', isDir: false, sizeBytes: README.length }] : []) as never;
+      const directory = String(args?.path ?? '');
+      const prefix = directory === '' ? '' : `${directory}/`;
+      const children = new Map<string, { name: string; isDir: boolean; sizeBytes: number }>();
+      for (const [path, content] of Object.entries(files)) {
+        if (!path.startsWith(prefix)) continue;
+        const remainder = path.slice(prefix.length);
+        if (remainder === '' || remainder.startsWith('../')) continue;
+        const [name, ...rest] = remainder.split('/');
+        children.set(name, { name, isDir: rest.length > 0, sizeBytes: rest.length > 0 ? 0 : content.length });
+      }
+      return [...children.values()] as never;
     }
     if (command === 'fs_read_text') {
-      if (args?.path === 'README.md') return README as never;
+      const content = files[String(args?.path)];
+      if (content !== undefined) return content as never;
       throw new Error('No such file.');
     }
     if (command === 'fs_exists') return false as never;
     if (command === 'git_inspect') {
       return {
         isRepo: true,
-        head: { hash: 'head-1', subject: 'baseline', committedAt: '2026-08-14T00:00:00Z' },
+        head: { hash: options.head ?? 'head-1', subject: 'baseline', committedAt: '2026-08-14T00:00:00Z' },
         staged: options.changedFiles ?? [],
         unstaged: [],
         untracked: [],
         diffStat: '',
         branch: 'main',
         diff: '',
-        recentCommits: [],
+        recentCommits: options.recentCommits ?? [],
       } as never;
     }
     throw new Error(`Unexpected command: ${command}`);
@@ -147,6 +164,35 @@ describe('persistent project intelligence', () => {
     expect(second.blocked.map((item) => item.statement)).toEqual(first.blocked.map((item) => item.statement));
   });
 
+  it('discovers bounded nested canonical authority and suppresses conflicting history', async () => {
+    repositoryStub({
+      files: {
+        'README.md': README,
+        'docs/product-v2/README.md': [
+          '# Product v2 Authority',
+          '',
+          'Status: canonical current product direction',
+          '',
+          'This document is the source of truth for the current product.',
+          '',
+          '## Next Implementation Milestone',
+          '',
+          'Build the current answer-governance contract.',
+        ].join('\n'),
+        'docs/decisions/legacy-plan.md': '# Historical plan\n\n## Next\n\n- Rebuild the retired dashboard integration.',
+      },
+    });
+
+    const { intelligence } = await bootstrapProjectIntelligence(projectId);
+
+    expect(intelligence.evidence).toContain('document:docs/product-v2/README.md');
+    expect(intelligence.product).toContain('source of truth for the current product');
+    expect(intelligence.remaining.map((item) => item.statement)).toContain('Build the current answer-governance contract.');
+    expect(intelligence.remaining.map((item) => item.statement).join('\n')).not.toContain('retired dashboard');
+    expect(intelligence.blocked.map((item) => item.statement).join('\n')).not.toContain('blocked before a successful real prefill');
+    expect(intelligence.recommendation?.intent).toContain('current answer-governance contract');
+  });
+
   it('counts a verified TaskSpec as project progress and leaves repository changes unverified', async () => {
     const compilation = await recordCompilation({
       projectId,
@@ -173,6 +219,44 @@ describe('persistent project intelligence', () => {
     expect(partial).toContain('UNVERIFIED');
     expect(partial).toContain('src/prefill.ts');
     expect(intelligence.verifiedComplete.map((item) => item.statement).join('\n')).not.toContain('src/prefill.ts');
+  });
+
+  it('does not recommend reimplementing a task represented by a current repository commit', async () => {
+    const compilation = await recordCompilation({
+      projectId,
+      rawRequest: task.objective,
+      taskType: task.task_type,
+      executionMode: task.execution_mode,
+      targetModel: task.target_model,
+      agentRuntime: task.agent_runtime,
+      executionProfile: task.execution_profile,
+      providerLabel: 'Provider',
+      modelId: 'model',
+      contextDocIds: [],
+      contextSent: '',
+      status: 'done',
+      taskspecJson: JSON.stringify(task),
+    });
+    await updateMemory(projectId, { currentTaskId: compilation.id, baseCommit: '1111111' });
+    repositoryStub({
+      head: '2222222',
+      files: {
+        'README.md': '# Sample product\n\nSample product is a local pipeline for deterministic requirement matching.',
+      },
+      recentCommits: [{
+        hash: '2222222',
+        subject: 'feat: add requirement fit gate that rejects postings below threshold',
+        committedAt: '2026-08-15T00:00:00Z',
+      }],
+    });
+
+    const { intelligence } = await bootstrapProjectIntelligence(projectId);
+
+    expect(intelligence.remaining.map((item) => item.statement)).toContain(
+      'Verification only: The gate rejects postings below the threshold.',
+    );
+    expect(intelligence.recommendation?.intent).toContain('Verify the implemented work');
+    expect(intelligence.recommendation?.intent).not.toContain('Complete the next remaining item');
   });
 
   it('recommends the next bounded task without creating a TaskSpec or session', async () => {

@@ -3,7 +3,7 @@ import type { MemoryRecord } from '../db/repos/projectMemory';
 import type { TaskSpec } from '../schemas/taskspec';
 import type { GitSnapshot } from './gitState';
 import { deriveContinuationState, type ContinuationState } from '../handoff/continuationState';
-import { listExecutionSessions, listSessionEvents } from '../sessions/executionSessionService';
+import { isExecutionSessionHeadStale, listExecutionSessions, listSessionEvents } from '../sessions/executionSessionService';
 import type { SessionRuntime } from '../sessions/types';
 
 /** Load the active compilation session when the session store is available. */
@@ -19,7 +19,8 @@ export async function deriveActiveSessionContinuation(input: {
     if (typeof listExecutionSessions !== 'function') return null;
     const sessions = await listExecutionSessions(input.projectId);
     const session = input.compilation
-      ? sessions.find((candidate) => candidate.compilationId === input.compilation?.id) ?? null
+      ? sessions.find((candidate) => candidate.compilationId === input.compilation?.id
+        && !isExecutionSessionHeadStale(candidate, input.git.head?.hash ?? null)) ?? null
       : null;
     if (session === null) return null;
     const events = await listSessionEvents(input.projectId, session.id);

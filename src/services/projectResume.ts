@@ -4,7 +4,7 @@ import { runtimeModelRef } from '../models/catalog';
 import {
   getExecutionSessionView,
   launchExecutionSessionThroughOpenCode,
-  listExecutionSessions,
+  reconcileProjectSessions,
   renderSessionTask,
   switchSessionModel,
 } from '../sessions/executionSessionService';
@@ -105,10 +105,10 @@ export async function resumeCurrentProject(repoRoot: string): Promise<ProjectRes
 
   const base = { repoRoot, projectId: project.id, projectName: project.name };
   const memory = await getMemory(project.id);
-  const sessions = await listExecutionSessions(project.id);
+  const sessions = await reconcileProjectSessions(project.id);
   const session = memory.currentTaskId === null
     ? null
-    : sessions.find((candidate) => candidate.compilationId === memory.currentTaskId) ?? null;
+    : sessions.find((candidate) => candidate.compilationId === memory.currentTaskId && candidate.status !== 'external') ?? null;
 
   if (session === null) {
     return outcome({

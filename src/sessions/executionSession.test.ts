@@ -5,7 +5,11 @@ import { runMigrations } from '../db/migrate';
 import type { QueryRunner } from '../db/runner';
 import type { MemoryRecord } from '../db/repos/projectMemory';
 import type { TaskSpec } from '../schemas/taskspec';
+import { emptyRuntimeBinding } from './types';
 import { setDbForTests as setProjectDb } from '../services/projectsService';
+import { setDbForTests as setHistoryDb, recordCompilation } from '../services/historyService';
+import { setDbForTests as setMemoryDb, updateMemory } from '../services/memoryService';
+import * as gitStateService from '../services/gitState';
 import {
   appendSessionEvent,
   deriveExecutionSessionControls,
@@ -15,6 +19,8 @@ import {
   launchExecutionSessionThroughOpenCode,
   listSessionEvents,
   listExecutionSessions,
+  isExecutionSessionHeadStale,
+  reconcileProjectSessions,
   renderSessionContinuation,
   renderSessionTask,
   saveSessionCheckpoint,
@@ -102,6 +108,8 @@ beforeEach(async () => {
   );
   setDbForTests(runner);
   setProjectDb(runner);
+  setHistoryDb(runner);
+  setMemoryDb(runner);
   vi.spyOn(runtimeService, 'validateRuntimeProject').mockResolvedValue('/tmp/session-project');
   vi.mocked(getOpenCodeModelDiscovery).mockImplementation(async (_projectId, selectedModelRef) => ({
     runtime: 'opencode',
@@ -117,6 +125,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   setDbForTests(null);
   setProjectDb(null);
+  setHistoryDb(null);
+  setMemoryDb(null);
   await runner.close();
 });
 
@@ -138,6 +148,7 @@ describe('execution session continuity', () => {
     };
     expect(deriveExecutionSessionControls(created, [launch]).canStart).toBe(false);
     expect(deriveExecutionSessionControls({ ...created, status: 'paused' }, [launch]).canResume).toBe(true);
+    expect(deriveExecutionSessionControls({ ...created, status: 'external' }, [launch]).canResume).toBe(false);
     expect(deriveExecutionSessionControls({ ...created, status: 'completed' }, [launch]).canCheckpoint).toBe(true);
   });
 
@@ -375,6 +386,108 @@ describe('execution session continuity', () => {
 
     expect(fresh.id).not.toBe(recovered.id);
     expect(await listExecutionSessions('project-offerpath')).toHaveLength(2);
+  });
+
+  it('detects a stale session HEAD without treating another project as its authority', () => {
+    const stale = {
+      id: 'session-stale', projectId: 'project-session', compilationId: 'comp-1', taskId: task.task_id,
+      runtime: 'opencode' as const, binding: emptyRuntimeBinding(), userInstruction: '', status: 'active' as const,
+      runtimeCwd: '/tmp/session-project', state: { objective: task.objective, taskId: task.task_id, completed: [], pending: task.acceptance_criteria, decisions: [], blockers: [], relevantFiles: [], lastAction: null, lastValidation: null },
+      baseCommit: 'old-head', lastKnownHead: 'old-head', recoveryReason: null,
+      startedAt: 'now', lastActiveAt: 'now', endedAt: null,
+    };
+    expect(isExecutionSessionHeadStale(stale, 'new-head')).toBe(true);
+    expect(isExecutionSessionHeadStale({ ...stale, projectId: 'project-other' }, 'old-head')).toBe(false);
+  });
+
+  it('supersedes a stale session at the current HEAD while preserving its history and project scope', async () => {
+    const compilation = await recordCompilation({
+      projectId: 'project-session',
+      rawRequest: task.objective,
+      taskType: task.task_type,
+      executionMode: task.execution_mode,
+      targetModel: task.target_model,
+      agentRuntime: task.agent_runtime,
+      executionProfile: task.execution_profile,
+      providerLabel: 'Provider',
+      modelId: 'model',
+      contextDocIds: [],
+      contextSent: '',
+      status: 'done',
+      taskspecJson: JSON.stringify(task),
+    });
+    const currentMemory = await updateMemory('project-session', {
+      ...memory,
+      currentTaskId: compilation.id,
+      baseCommit: '1111111',
+    });
+    const oldGit = {
+      ...git,
+      head: { ...git.head, hash: '1111111' },
+      diff: '',
+      recentCommits: [],
+    };
+    const stale = await startExecutionSession({
+      projectId: 'project-session', runtime: 'opencode', task, compilation, memory: currentMemory, git: oldGit,
+    });
+    await saveSessionCheckpoint('project-session', stale.id, 'Historical checkpoint remains attached to the old HEAD.');
+    const other = await startExecutionSession({
+      projectId: 'project-other', runtime: 'opencode', task: { ...task, project_id: 'project-other' },
+      memory: { ...memory, projectId: 'project-other', currentTaskId: null }, git: oldGit,
+    });
+    const currentGit = {
+      ...oldGit,
+      head: { ...oldGit.head, hash: '2222222', subject: 'implemented current task' },
+      recentCommits: [{
+        hash: '2222222',
+        subject: 'feat: persist execution session across restart',
+        committedAt: '2026-08-12T00:00:00Z',
+      }],
+    };
+    vi.spyOn(gitStateService, 'getGitSnapshot').mockResolvedValue(currentGit);
+
+    const reconciled = await reconcileProjectSessions('project-session');
+    const historical = reconciled.find((session) => session.id === stale.id)!;
+    const replacement = reconciled.find((session) => session.id !== stale.id && session.compilationId === compilation.id)!;
+
+    expect(historical.status).toBe('external');
+    expect(historical.lastKnownHead).toBe('1111111');
+    expect(historical.state).toEqual(stale.state);
+    expect(replacement.lastKnownHead).toBe('2222222');
+    expect(replacement.id).not.toBe(stale.id);
+    expect((await listSessionEvents('project-session', stale.id)).map((event) => event.content).join('\n'))
+      .toContain('Historical checkpoint remains attached to the old HEAD.');
+    expect((await getExecutionSession('project-other', other.id))?.status).toBe('active');
+
+    const continuation = await renderSessionContinuation('project-session', stale.id);
+    expect(continuation).toContain('HEAD: 2222222');
+    expect(continuation).toContain('Verification only: The session survives a restart.');
+    expect(continuation).toContain('do not reimplement it');
+  });
+
+  it('keeps normal same-HEAD session reuse and reconciliation unchanged', async () => {
+    const sameHeadGit = { ...git, diff: '', recentCommits: [] };
+    vi.spyOn(gitStateService, 'getGitSnapshot').mockResolvedValue(sameHeadGit);
+    const compilation = await recordCompilation({
+      projectId: 'project-session', rawRequest: task.objective, taskType: task.task_type,
+      executionMode: task.execution_mode, targetModel: task.target_model, agentRuntime: task.agent_runtime,
+      executionProfile: task.execution_profile, providerLabel: 'Provider', modelId: 'model', contextDocIds: [],
+      contextSent: '', status: 'done', taskspecJson: JSON.stringify(task),
+    });
+    const created = await startExecutionSession({
+      projectId: 'project-session', runtime: 'opencode', task, compilation, memory, git: sameHeadGit,
+    });
+    const reused = await ensureExecutionSession({
+      projectId: 'project-session', runtime: 'opencode', task,
+      compilation,
+      memory, git: sameHeadGit,
+    });
+
+    expect(reused.id).toBe(created.id);
+    expect(reused.lastKnownHead).toBe('def456');
+    const reconciled = await reconcileProjectSessions('project-session');
+    expect(reconciled.filter((session) => session.id === created.id)).toHaveLength(1);
+    expect((await getExecutionSession('project-session', created.id))?.status).toBe('reconciled');
   });
 
   it('rejects cross-project TaskSpec and memory inputs before persistence', async () => {

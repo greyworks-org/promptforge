@@ -6,6 +6,7 @@ import {
 import type { QueryRunner } from '../db/runner';
 import { deriveContinuationState, type ContinuationState } from '../handoff/continuationState';
 import { deriveProjectIntelligence, type IntelligenceDocumentSource, type TaskEvidence } from '../intelligence/derive';
+import { reconcileRepositoryTask } from '../intelligence/taskReconciliation';
 import {
   INTELLIGENCE_SCHEMA_VERSION,
   type NextTaskRecommendation,
@@ -38,6 +39,8 @@ import { getProject } from './projectsService';
 
 const MAX_DOCUMENTS = 18;
 const MAX_DOCUMENT_CHARS = 16_000;
+const MAX_NESTED_DOC_DIRECTORIES = 8;
+const MAX_MARKDOWN_PER_NESTED_DIRECTORY = 6;
 const DOCUMENT_PRIORITY = [
   'README.md',
   'AGENTS.md',
@@ -72,14 +75,63 @@ async function markdownPathsIn(projectId: string, directory: string, limit: numb
   }
 }
 
+async function nestedMarkdownPaths(projectId: string): Promise<string[]> {
+  try {
+    const directories = (await listDirectory(projectId, 'docs'))
+      .filter((entry) => entry.isDir && !entry.name.startsWith('.') && !isBlockedFilePath(`docs/${entry.name}`))
+      .map((entry) => entry.name)
+      .sort()
+      .slice(0, MAX_NESTED_DOC_DIRECTORIES);
+    const nested = await Promise.all(directories.map((directory) =>
+      markdownPathsIn(projectId, `docs/${directory}`, MAX_MARKDOWN_PER_NESTED_DIRECTORY)));
+    return nested.flat();
+  } catch {
+    return [];
+  }
+}
+
 /** Documents whose name says they carry current state are read before the rest. */
 const STATE_DOCUMENT = /state|status|next|progress|roadmap|plan|durum|sonraki|s[iı]radaki/i;
+const CURRENT_AUTHORITY_PATH = /(?:^|\/)(?:current|canonical|authority|source[-_ ]of[-_ ]truth)(?:[\/_-]|$)|PROJECT_STATE\.md$/i;
+const HISTORICAL_DOCUMENT_PATH = /(?:^|\/)(?:archive|history|historical|adr|adrs|decisions|designs|legacy|deprecated)(?:\/|$)/i;
+const CURRENT_AUTHORITY_SIGNAL = /(?:status\s*:\s*(?:canonical|current)|\bcanonical current\b|\bsource of truth\b|\bcurrent (?:product )?(?:direction|authority|state)\b|\bwhen sources disagree\b)/i;
+const HISTORICAL_SIGNAL = /(?:status\s*:\s*(?:historical|archived|deprecated)|\bhistorical (?:record|reference)\b|\bsuperseded by\b)/i;
+
+function documentVersion(path: string): number[] | null {
+  const match = path.match(/(?:^|[\/_-])v(\d+(?:\.\d+)*)(?=[\/_-]|$)/i);
+  return match === null ? null : match[1].split('.').map(Number);
+}
+
+function compareVersions(a: number[] | null, b: number[] | null): number {
+  if (a === null) return b === null ? 0 : -1;
+  if (b === null) return 1;
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+function documentAuthority(
+  path: string,
+  content: string,
+  latestVersion: number[] | null,
+): NonNullable<IntelligenceDocumentSource['authority']> {
+  if (HISTORICAL_DOCUMENT_PATH.test(path) || HISTORICAL_SIGNAL.test(content.slice(0, 4_000))) return 'historical';
+  if (CURRENT_AUTHORITY_PATH.test(path) || CURRENT_AUTHORITY_SIGNAL.test(content.slice(0, 4_000))) return 'current';
+  const version = documentVersion(path);
+  if (version !== null && compareVersions(version, latestVersion) === 0) return 'current';
+  if (version !== null && latestVersion !== null) return 'historical';
+  return 'supporting';
+}
 
 /** Bounded, read-only inventory of the repository documents that carry intent. */
 async function gatherDocuments(projectId: string): Promise<IntelligenceDocumentSource[]> {
   const discovered = [
     ...(await markdownPathsIn(projectId, '', 8)),
     ...(await markdownPathsIn(projectId, 'docs', 10)),
+    ...(await nestedMarkdownPaths(projectId)),
     // Decision and design records are the strongest evidence of intent.
     ...(await markdownPathsIn(projectId, 'docs/decisions', 6)),
     ...(await markdownPathsIn(projectId, 'docs/designs', 6)),
@@ -89,18 +141,33 @@ async function gatherDocuments(projectId: string): Promise<IntelligenceDocumentS
     ...discovered.filter((path) => STATE_DOCUMENT.test(path)),
     ...discovered,
   ])];
-  const documents: IntelligenceDocumentSource[] = [];
+  const readable: IntelligenceDocumentSource[] = [];
   for (const path of candidates) {
-    if (documents.length >= MAX_DOCUMENTS) break;
     try {
       const content = await readTextFile(projectId, path);
       if (content.trim() === '') continue;
-      documents.push({ path, content: content.slice(0, MAX_DOCUMENT_CHARS) });
+      readable.push({ path, content: content.slice(0, MAX_DOCUMENT_CHARS) });
     } catch {
       // A missing candidate document is normal, not an error.
     }
   }
-  return documents;
+  const priorityIndex = (path: string): number => {
+    const index = DOCUMENT_PRIORITY.indexOf(path);
+    return index === -1 ? DOCUMENT_PRIORITY.length : index;
+  };
+  const latestVersion = readable.reduce<number[] | null>((latest, document) => {
+    const version = documentVersion(document.path);
+    return compareVersions(version, latest) > 0 ? version : latest;
+  }, null);
+  for (const document of readable) {
+    document.authority = documentAuthority(document.path, document.content, latestVersion);
+  }
+  return readable
+    .sort((a, b) => {
+      const rank = (document: IntelligenceDocumentSource): number => document.authority === 'current' ? 0 : document.authority === 'supporting' ? 1 : 2;
+      return rank(a) - rank(b) || priorityIndex(a.path) - priorityIndex(b.path) || a.path.localeCompare(b.path);
+    })
+    .slice(0, MAX_DOCUMENTS);
 }
 
 interface SessionEvidence {
@@ -136,19 +203,23 @@ function taskStatusFor(
   lastValidatedTaskId: string | null,
   currentTaskId: string | null,
   sessions: SessionEvidence[],
+  implementation: ReturnType<typeof reconcileRepositoryTask>,
+  currentHead: string | null,
 ): { status: TaskEvidence['status']; verificationEvidence: string[] } {
   const owned = sessions.filter((item) => item.session.compilationId === compilationId);
-  const ready = owned.flatMap((item) => readyEvidence(item.events));
+  const current = owned.filter((item) => item.session.lastKnownHead === null || item.session.lastKnownHead === currentHead);
+  const ready = current.flatMap((item) => readyEvidence(item.events));
   const evidence = [
     ...ready,
-    ...owned.flatMap((item) => (item.session.state.lastValidation ? [item.session.state.lastValidation] : [])),
+    ...current.flatMap((item) => (item.session.state.lastValidation ? [item.session.state.lastValidation] : [])),
   ];
   // Completion requires PromptForge-side verification: an explicit validated
   // task, a completed session, or a recorded READY completion outcome.
   const verified = lastValidatedTaskId === compilationId
-    || owned.some((item) => item.session.status === 'completed')
+    || current.some((item) => item.session.status === 'completed')
     || ready.length > 0;
   if (verified) return { status: 'verified', verificationEvidence: evidence };
+  if (implementation.implementationPresent) return { status: 'implementation-present', verificationEvidence: implementation.evidence };
   if (currentTaskId === compilationId) return { status: 'active', verificationEvidence: [] };
   return { status: 'unverified', verificationEvidence: [] };
 }
@@ -194,7 +265,25 @@ async function deriveAndPersist(projectId: string): Promise<ProjectIntelligenceI
   for (const compilation of compilations) {
     const task = parseTask(compilation.taskspecJson);
     if (task === null || task.project_id !== projectId) continue;
-    const resolved = taskStatusFor(compilation.id, memory.lastValidatedTaskId, memory.currentTaskId, sessions);
+    const owned = sessions.filter((item) => item.session.compilationId === compilation.id);
+    const observedHead = owned.find((item) => item.session.baseCommit !== null)?.session.baseCommit
+      ?? owned.find((item) => item.session.lastKnownHead !== null)?.session.lastKnownHead
+      ?? memory.baseCommit;
+    const implementation = reconcileRepositoryTask(
+      projectId,
+      task,
+      git,
+      observedHead,
+      memory.semanticContext?.status === 'fresh' ? memory.semanticContext.snapshot : null,
+    );
+    const resolved = taskStatusFor(
+      compilation.id,
+      memory.lastValidatedTaskId,
+      memory.currentTaskId,
+      sessions,
+      implementation,
+      git.head?.hash ?? null,
+    );
     if (compilation.id === memory.currentTaskId) activeTask = task;
     tasks.push({
       compilationId: compilation.id,
@@ -208,10 +297,13 @@ async function deriveAndPersist(projectId: string): Promise<ProjectIntelligenceI
       ],
       status: resolved.status,
       verificationEvidence: resolved.verificationEvidence,
+      implementationEvidence: implementation.evidence,
     });
   }
 
-  const activeSession = sessions.find((item) => item.session.compilationId === memory.currentTaskId) ?? null;
+  const activeSession = sessions.find((item) =>
+    item.session.compilationId === memory.currentTaskId
+      && (item.session.lastKnownHead === null || item.session.lastKnownHead === (git.head?.hash ?? null))) ?? null;
   const continuation = memory.currentTaskId === null && activeSession === null
     ? null
     : deriveContinuationState({
