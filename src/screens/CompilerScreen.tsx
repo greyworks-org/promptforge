@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect } from 'react';
 import type { ProviderProfile } from '../schemas/providerProfile';
 import { runPipeline, type PipelineState, type CompileRequest } from '../compiler/pipeline';
 import { BlockingQuestionsDialog } from '../components/BlockingQuestionsDialog';
+import { ExecutionPlanPreview } from '../components/ExecutionPlanPreview';
 import { listContextDocs, readContextContent } from '../services/contextService';
 import { recordCompilation } from '../services/historyService';
 import { recordCompileSuccess } from '../services/memoryService';
@@ -330,6 +331,9 @@ export function CompilerScreen({
           disabled={busy}
         />
       </label>
+
+      {/* Router recommendation before execution; manual selection stays authoritative. */}
+      <ExecutionPlanPreview rawRequest={rawRequest} profiles={availableProfiles} />
 
       {/* Selectors */}
       <div className="grid grid-cols-3 gap-4">
