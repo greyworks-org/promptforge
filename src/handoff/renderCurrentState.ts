@@ -2,7 +2,7 @@ import type { HandoffSnapshot } from './snapshot';
 import { deriveContinuationState, type ContinuationState } from './continuationState';
 import { filterHandoffDiffStat, filterHandoffPaths } from './metadata';
 
-export type HandoffTarget = 'Codex' | 'Claude Code' | 'Qwen Code';
+export type HandoffTarget = 'Codex' | 'Claude Code' | 'Qwen Code' | 'OpenCode (Gemini)';
 
 function runtimeLabel(runtime: string | null): string {
   return runtime === 'claude-code' ? 'Claude Code' : runtime === 'qwen-code' ? 'Qwen Code' : runtime === 'opencode' ? 'OpenCode' : runtime === 'codex' ? 'Codex' : 'Unknown runtime';

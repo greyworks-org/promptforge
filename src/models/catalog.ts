@@ -2,6 +2,12 @@ import type { ProviderProfile } from '../schemas/providerProfile';
 
 export const MODEL_CATALOG = [
   {
+    id: 'gemini-3.1-pro-preview',
+    displayName: 'Gemini 3.1 Pro Preview',
+    providerId: 'google',
+    role: 'primary high-capability',
+  },
+  {
     id: 'luna-5.6-high',
     displayName: 'Luna 5.6 High',
     providerId: 'openai',
@@ -42,6 +48,7 @@ export function inferKnownProviderId(profile: Pick<ProviderProfile, 'providerId'
   if (value.includes('api.openai.com') || value.includes('openai') || value.includes('luna')) return 'openai';
   if (value.includes('dashscope.aliyuncs.com') || value.includes('qwen')) return 'qwen';
   if (value.includes('api.deepseek.com') || value.includes('deepseek')) return 'deepseek';
+  if (value.includes('google') || value.includes('gemini')) return 'google';
   return null;
 }
 
@@ -64,7 +71,16 @@ export function resolveCatalogModel(
 }
 
 export function runtimeModelRef(profile: ProviderProfile): string | null {
-  return profile.runtimeModelRef?.trim() || null;
+  const explicit = profile.runtimeModelRef?.trim() || null;
+  if (explicit !== null) return explicit;
+  
+  if (profile.providerId === 'qwen' || profile.label.toLowerCase().includes('qwen')) {
+    if (profile.baseUrl.includes('token-plan')) return `bailian-token-plan-personal/${profile.modelId}`;
+    return `qwen/${profile.modelId}`;
+  }
+  
+  if (profile.providerId) return `${profile.providerId}/${profile.modelId}`;
+  return null;
 }
 
 export function catalogModelIdForBinding(
@@ -79,6 +95,7 @@ export function catalogModelIdForBinding(
   if (providerId === 'openai' && normalized.includes('luna')) return 'luna-5.6-high';
   if (providerId === 'qwen' && normalized.includes('qwen')) return 'qwen-3.8-max';
   if (providerId === 'deepseek' && normalized.includes('flash')) return 'deepseek-v4-flash';
+  if (providerId === 'google' && normalized.includes('gemini')) return 'gemini-3.1-pro-preview';
   return null;
 }
 

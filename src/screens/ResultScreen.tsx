@@ -4,6 +4,7 @@ import type { ExecutionProfile } from '../profiles/registry';
 import { renderClaudeCode } from '../renderers/renderClaudeCode';
 import { renderQwenCode } from '../renderers/renderQwenCode';
 import { renderCodex } from '../renderers/renderCodex';
+import { renderOpenCode } from '../renderers/renderOpenCode';
 import { deriveChecklist } from '../services/checklist';
 
 /**
@@ -26,7 +27,7 @@ export interface ResultScreenProps {
   onRecompile?: () => void;
 }
 
-type TabId = 'claude' | 'qwen' | 'codex' | 'taskspec' | 'raw' | 'context';
+type TabId = 'claude' | 'qwen' | 'codex' | 'opencode' | 'taskspec' | 'raw' | 'context';
 
 export function ResultScreen({
   taskSpec,
@@ -45,6 +46,7 @@ export function ResultScreen({
     claude: renderClaudeCode(taskSpec, profile),
     qwen: renderQwenCode(taskSpec, profile),
     codex: renderCodex(taskSpec, profile),
+    opencode: renderOpenCode(taskSpec, profile),
   };
 
   const checklist = deriveChecklist(taskSpec);
@@ -53,6 +55,7 @@ export function ResultScreen({
     { id: 'claude', label: 'Claude Code' },
     { id: 'qwen', label: 'Qwen Code' },
     { id: 'codex', label: 'Codex' },
+    { id: 'opencode', label: 'OpenCode (Gemini)' },
     { id: 'taskspec', label: 'TaskSpec' },
     { id: 'raw', label: 'Raw vs Compiled' },
     { id: 'context', label: 'Context sent' },
@@ -123,6 +126,11 @@ export function ResultScreen({
               {rendered.codex}
             </pre>
           )}
+          {activeTab === 'opencode' && (
+            <pre className="whitespace-pre-wrap text-xs text-zinc-700 font-mono max-h-96 overflow-y-auto">
+              {rendered.opencode}
+            </pre>
+          )}
           {activeTab === 'taskspec' && (
             <pre className="whitespace-pre-wrap text-xs text-zinc-700 font-mono max-h-96 overflow-y-auto">
               {JSON.stringify(taskSpec, null, 2)}
@@ -163,7 +171,7 @@ export function ResultScreen({
                 activeTab === 'taskspec' ? JSON.stringify(taskSpec, null, 2) :
                 activeTab === 'context' ? contextSent :
                 activeTab === 'raw' ? rawRequest :
-                rendered[activeTab as 'claude' | 'qwen' | 'codex'] ?? '';
+                rendered[activeTab as 'claude' | 'qwen' | 'codex' | 'opencode'] ?? '';
               onCopyPrompt(text);
             }}
             className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800"

@@ -289,7 +289,7 @@ describe('execution session continuity', () => {
     await expect(selectOpenCodeModel('project-session', created.id, {
       runtime: 'opencode', providerId: 'qwen', modelId: 'missing', modelRef: 'qwen/missing', displayName: 'Qwen 3.8 Max',
       available: false, configured: false, availability: 'unknown',
-    })).rejects.toThrow('MODEL UNAVAILABLE IN OPENCODE');
+    })).rejects.toThrow(`Provider/model not available: qwen/missing`);
     expect((await getExecutionSession('project-session', created.id))?.binding.modelRef).toBeNull();
   });
 

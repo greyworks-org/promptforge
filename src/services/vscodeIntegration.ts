@@ -206,7 +206,7 @@ export async function processVscodeSessionAction(): Promise<void> {
         const discovery = await getOpenCodeModelDiscovery(action.projectId, selection.modelRef);
         const model = discovery.models.find((candidate) => candidate.modelRef === selection.modelRef);
         if (model === undefined || (!model.available && !model.configured)) {
-          throw new Error('MODEL UNAVAILABLE IN OPENCODE');
+          throw new Error(`Provider/model not available: ${selection.modelRef}`);
         }
         availability = model;
       }

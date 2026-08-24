@@ -328,7 +328,7 @@ export async function switchSessionModel(
   const session = await getExecutionSession(projectId, sessionId);
   if (session === null) throw new Error('Execution session was not found for this project.');
   if (session.runtime === 'opencode' && selection.available === false && selection.configured !== true) {
-    throw new Error('MODEL UNAVAILABLE IN OPENCODE');
+    throw new Error(`Provider/model not available: ${selection.modelRef}`);
   }
   const validated = sessionModelSelectionSchema.parse({
     providerId: selection.providerId,
@@ -501,7 +501,7 @@ export async function launchExecutionSessionThroughOpenCode(
       const discovery = await getOpenCodeModelDiscovery(projectId, modelRef);
       const selectedModel = discovery.models.find((model) => model.modelRef === modelRef);
       if (selectedModel === undefined || (!selectedModel.available && !selectedModel.configured)) {
-        throw new Error('MODEL UNAVAILABLE IN OPENCODE');
+        throw new Error(`Provider/model not available: ${modelRef}`);
       }
     }
     const launchResult = await launchRuntimeProcess({

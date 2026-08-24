@@ -54,7 +54,7 @@
       "enum": [
         "claude-code",
         "qwen-code",
-        "codex"
+        "codex", "opencode"
       ],
       "description": "The coding agent/runtime that will execute the task. Determines which instruction file(s) and renderer family to use. AGENTS.md is shared across all runtimes; runtime-specific instruction files (QWEN.md, CLAUDE.md) are separate."
     },

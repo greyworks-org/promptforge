@@ -11,6 +11,7 @@ import { classifyProgress } from '../handoff/progress';
 import { renderHandoffClaudeCode } from '../handoff/renderClaudeCode';
 import { renderHandoffQwenCode } from '../handoff/renderQwenCode';
 import { renderHandoffCodex } from '../handoff/renderCodex';
+import { renderHandoffOpenCode } from '../handoff/renderOpenCode';
 import type { TaskSpec } from '../schemas/taskspec';
 import type { CompilationRecord } from '../db/repos/compilations';
 import { ensureExecutionSession } from '../sessions/executionSessionService';
@@ -33,10 +34,10 @@ export interface HandoffViewProps {
   onCompiler?: (projectId: string, prefill: string) => void;
 }
 
-type Runtime = 'claude-code' | 'qwen-code' | 'codex';
+type Runtime = 'claude-code' | 'qwen-code' | 'codex' | 'opencode';
 
 function runtimeLabel(runtime: string): string {
-  return runtime === 'claude-code' ? 'Claude Code' : runtime === 'qwen-code' ? 'Qwen Code' : 'Codex';
+  return runtime === 'claude-code' ? 'Claude Code' : runtime === 'qwen-code' ? 'Qwen Code' : runtime === 'opencode' ? 'OpenCode (Gemini)' : 'Codex';
 }
 
 function renderForRuntime(runtime: Runtime, snapshot: HandoffSnapshot): string {
@@ -44,9 +45,10 @@ function renderForRuntime(runtime: Runtime, snapshot: HandoffSnapshot): string {
     ? renderHandoffClaudeCode(snapshot)
     : runtime === 'qwen-code'
       ? renderHandoffQwenCode(snapshot)
-      : renderHandoffCodex(snapshot);
+      : runtime === 'opencode'
+        ? renderHandoffOpenCode(snapshot)
+        : renderHandoffCodex(snapshot);
 }
-
 export function HandoffView({ projectId, projectName, onClose, onSessions, onCompiler }: HandoffViewProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -355,7 +357,7 @@ export function HandoffView({ projectId, projectName, onClose, onSessions, onCom
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">Execution runtime</p>
             <div className="mt-2 flex gap-4 border-b border-zinc-200">
-              {(['codex', 'claude-code', 'qwen-code'] as Runtime[]).map((candidate) => (
+              {(['codex', 'claude-code', 'qwen-code', 'opencode'] as Runtime[]).map((candidate) => (
                 <button key={candidate} type="button" onClick={() => handleRuntimeChange(candidate)} className={`border-b-2 px-1 py-2 text-sm ${runtime === candidate ? 'border-zinc-900 font-medium text-zinc-900' : 'border-transparent text-zinc-500 hover:text-zinc-800'}`}>
                   {runtimeLabel(candidate)}
                 </button>

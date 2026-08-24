@@ -34,7 +34,7 @@ function taskStatus(snapshot: HandoffSnapshot, progress: ProgressReport): 'activ
 export function renderHandoffMetadata(
   snapshot: HandoffSnapshot,
   progress: ProgressReport,
-  handoffTarget: 'Codex' | 'Claude Code' | 'Qwen Code',
+  handoffTarget: 'Codex' | 'Claude Code' | 'Qwen Code' | 'OpenCode (Gemini)',
 ): string {
   const task = snapshot.currentTask;
   const sections: string[] = [];

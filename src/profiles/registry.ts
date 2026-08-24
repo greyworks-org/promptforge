@@ -10,7 +10,7 @@ export interface ExecutionProfile {
   profile_id: string;
   profile_version: string;
   target_model: string;
-  agent_runtime: 'claude-code' | 'qwen-code' | 'codex';
+  agent_runtime: 'claude-code' | 'qwen-code' | 'codex' | 'opencode';
   planning_depth: 'minimal' | 'standard' | 'thorough';
   exploration_budget: 'low' | 'medium' | 'high';
   context_reuse: 'conservative' | 'balanced' | 'aggressive';
@@ -76,6 +76,23 @@ export const PROFILES: Record<string, ExecutionProfile> = {
     autonomy: 'medium',
     guardrail_strength: 'standard',
   },
+  'gemini-3.1-pro-opencode': {
+    profile_id: 'gemini-3.1-pro-opencode',
+    profile_version: '1.0.0',
+    target_model: 'gemini-3.1-pro',
+    agent_runtime: 'opencode',
+    planning_depth: 'standard',
+    exploration_budget: 'low',
+    context_reuse: 'conservative',
+    reasoning_effort: 'medium',
+    test_strategy: 'targeted',
+    final_validation: 'quick',
+    retry_budget: 2,
+    progress_verbosity: 'normal',
+    autonomy: 'high',
+    guardrail_strength: 'standard',
+  },
+
   'opus-5-high-claude-code': {
     profile_id: 'opus-5-high-claude-code',
     profile_version: '1.0.0',

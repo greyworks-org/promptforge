@@ -3,13 +3,14 @@ import { defaultProfile } from '../schemas/providerProfile';
 import { DEFAULT_MODEL_ID, MODEL_CATALOG, formatBindingModelLabel, inferKnownProviderId, resolveCatalogModel, runtimeModelRef } from './catalog';
 
 describe('PromptForge v1 model catalog', () => {
-  it('contains exactly the three requested display choices', () => {
+  it('contains exactly the requested display choices', () => {
     expect(MODEL_CATALOG.map((model) => model.displayName)).toEqual([
+      'Gemini 3.1 Pro Preview',
       'Luna 5.6 High',
       'Qwen 3.8 Max',
       'DeepSeek V4 Flash',
     ]);
-    expect(DEFAULT_MODEL_ID).toBe('luna-5.6-high');
+    expect(DEFAULT_MODEL_ID).toBe('gemini-3.1-pro-preview');
   });
 
   it('uses configured provider and runtime IDs without guessing model names', () => {

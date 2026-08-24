@@ -44,7 +44,7 @@ export const taskSpecSchema = z
     ]),
     execution_mode: z.enum(['quick', 'standard', 'deep', 'review', 'plan']),
     target_model: z.string().min(1).max(128),
-    agent_runtime: z.enum(['claude-code', 'qwen-code', 'codex']),
+    agent_runtime: z.enum(['claude-code', 'qwen-code', 'codex', 'opencode']),
     execution_profile: z.string().min(1).max(128),
     objective: z.string().min(10).max(500),
     user_value: z.string().max(500).optional(),

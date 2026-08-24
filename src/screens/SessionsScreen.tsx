@@ -203,7 +203,7 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
       ? openCodeModels?.models.find((item) => item.modelRef === modelRef)
       : undefined;
     if (selected.runtime === 'opencode' && (capability === undefined || (!capability.available && !capability.configured))) {
-      setError('MODEL UNAVAILABLE IN OPENCODE');
+      setError(`Provider/model not available: ${modelRef}`);
       return;
     }
     try {
