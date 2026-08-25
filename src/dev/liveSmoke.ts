@@ -4,8 +4,9 @@ import { availableCatalogModelIds } from '../router/route';
 import { appendSessionEvent, finishExecutionSession, renderSessionTask, startExecutionSession, updateSessionState } from '../sessions/executionSessionService';
 import type { ExecutionSession } from '../sessions/types';
 import { readTextFile } from '../services/projectFs';
-import { getActiveProject } from '../services/projectsService';
+import { getActiveProject, getProjectByRepoPath } from '../services/projectsService';
 import { listProfiles } from '../services/settingsService';
+import { detectRuntime } from '../services/runtimeService';
 
 export const LIVE_SMOKE_INSTRUCTION = 'Inspect the active project and return its package name. Do not modify files.';
 
@@ -18,6 +19,9 @@ export interface LiveSmokeVerification {
 export interface LiveSmokeResult {
   projectId: string;
   sessionId: string;
+  runtime: 'opencode';
+  approvedModelIds: string[];
+  configuredProviderIds: string[];
   selectedModel: string | null;
   finalModel: string | null;
   gateway: string;
@@ -43,8 +47,10 @@ export function verifyPackageName(response: string, expectedPackageName: string)
   };
 }
 
-async function activeProjectOrThrow(): Promise<{ id: string; repoPath: string }> {
-  const project = await getActiveProject();
+async function smokeProjectOrThrow(repoPath?: string): Promise<{ id: string; repoPath: string }> {
+  const project = repoPath?.trim() !== '' && repoPath !== undefined
+    ? await getProjectByRepoPath(repoPath)
+    : await getActiveProject();
   if (project === null) throw new Error('Live smoke requires an active registered project.');
   return { id: project.id, repoPath: project.repoPath };
 }
@@ -61,11 +67,16 @@ function smokeState(session: ExecutionSession, verification: LiveSmokeVerificati
 }
 
 /** Development-only entry point. It uses the production router/session/gateway path. */
-export async function runDevelopmentLiveSmoke(): Promise<LiveSmokeResult> {
-  const project = await activeProjectOrThrow();
+export async function runDevelopmentLiveSmoke(repoPath?: string): Promise<LiveSmokeResult> {
+  const project = await smokeProjectOrThrow(repoPath);
   const profiles = await listProfiles();
-  if (availableCatalogModelIds(profiles).length === 0) {
+  const approvedModelIds = availableCatalogModelIds(profiles);
+  if (approvedModelIds.length === 0) {
     throw new Error('Live smoke requires at least one configured approved provider profile.');
+  }
+  const runtime = await detectRuntime('opencode');
+  if (!runtime.installed || !runtime.canLaunch) {
+    throw new Error(runtime.error ?? 'OpenCode runtime is unavailable for the live smoke.');
   }
 
   const packageJson = JSON.parse(await readTextFile(project.id, 'package.json')) as { name?: unknown };
@@ -109,6 +120,9 @@ export async function runDevelopmentLiveSmoke(): Promise<LiveSmokeResult> {
     return {
       projectId: project.id,
       sessionId: session.id,
+      runtime: 'opencode',
+      approvedModelIds,
+      configuredProviderIds: [...new Set(profiles.map((profile) => profile.providerId).filter((id): id is string => id !== undefined))],
       selectedModel: execution.requestedModel,
       finalModel: execution.finalModel,
       gateway: execution.gateway,
@@ -133,6 +147,9 @@ export function liveSmokeReport(result: LiveSmokeResult): Record<string, string>
   return {
     projectId: result.projectId,
     sessionId: result.sessionId,
+    runtime: result.runtime,
+    approvedModelIds: result.approvedModelIds.join(','),
+    configuredProviderIds: result.configuredProviderIds.join(','),
     selectedModel: result.selectedModel ?? '',
     finalModel: result.finalModel ?? '',
     gateway: result.gateway,

@@ -43,7 +43,7 @@ export default function App() {
     developmentSmokeStarted = true;
     void import('./dev/liveSmoke').then(async ({ reportLiveSmoke, reportLiveSmokeFailure, runDevelopmentLiveSmoke }) => {
       try {
-        await reportLiveSmoke(await runDevelopmentLiveSmoke());
+        await reportLiveSmoke(await runDevelopmentLiveSmoke(import.meta.env.VITE_PROMPTFORGE_LIVE_SMOKE_PROJECT_PATH));
       } catch (error) {
         try { await reportLiveSmokeFailure(error); } catch { /* the app may be closing */ }
       }
