@@ -20,12 +20,14 @@ import {
 import {
   detectRuntime,
   launchRuntimeProcess,
+  runRuntimeProcess,
   validateRuntimeProject,
   type RuntimeAvailability,
 } from '../services/runtimeService';
 import { getOpenCodeModelDiscovery, type OpenCodeModel } from '../services/opencodeModels';
 import { runAutomaticVisualReview, type AutomaticVisualReviewResult } from '../services/visualReview';
 import { adapterFor } from './adapters';
+import { extractRuntimeResponse } from '../gateway/runtimeResponse';
 import { deriveContinuationState } from '../handoff/continuationState';
 import {
   emptySessionState,
@@ -343,6 +345,19 @@ export async function switchSessionModel(
   });
 }
 
+/** Reopen a failed session before an approved model fallback is attempted. */
+export async function reactivateExecutionSession(
+  projectId: string,
+  sessionId: string,
+): Promise<ExecutionSession> {
+  const updated = await (await repo()).update(projectId, sessionId, {
+    status: 'active',
+    endedAt: null,
+  });
+  if (updated === null) throw new Error('Execution session was not found for this project.');
+  return updated;
+}
+
 export async function updateSessionInstruction(
   projectId: string,
   sessionId: string,
@@ -475,7 +490,8 @@ export async function launchExecutionSessionThroughOpenCode(
   sessionId: string,
   mode: 'start' | 'resume',
   continuationPrompt?: string | null,
-): Promise<{ session: ExecutionSession; availability: RuntimeAvailability }> {
+  captureResponse = false,
+): Promise<{ session: ExecutionSession; availability: RuntimeAvailability; response: string | null }> {
   let session = await getExecutionSession(projectId, sessionId);
   if (session === null) throw new Error('Execution session was not found for this project.');
   if (session.runtime !== 'opencode') {
@@ -504,21 +520,45 @@ export async function launchExecutionSessionThroughOpenCode(
         throw new Error(`Provider/model not available: ${modelRef}`);
       }
     }
-    const launchResult = await launchRuntimeProcess({
-      runtime: 'opencode',
-      projectId,
-      projectRoot,
-      resume: mode === 'resume',
-      externalSessionId: session.binding.runtimeSessionId,
-      modelRef: session.binding.modelRef,
-      continuationPrompt: continuationPrompt ?? null,
-    });
-    if (!launchResult.started) {
-      const details = [
-        launchResult.exitCode === null ? null : `exit code ${launchResult.exitCode}`,
-        launchResult.stderr,
-      ].filter((value): value is string => value !== null && value.trim() !== '').join(': ');
-      throw new Error(`OpenCode exited before it could start${details ? ` (${details})` : '.'}`);
+    let response: string | null = null;
+    let processId: number | null = null;
+    if (captureResponse) {
+      const result = await runRuntimeProcess({
+        runtime: 'opencode',
+        projectId,
+        projectRoot,
+        resume: mode === 'resume',
+        externalSessionId: session.binding.runtimeSessionId,
+        modelRef: session.binding.modelRef,
+        continuationPrompt: continuationPrompt ?? null,
+      });
+      if (!result.completed) {
+        const details = [
+          result.exitCode === null ? null : `exit code ${result.exitCode}`,
+          result.stderr,
+        ].filter((value): value is string => value !== null && value.trim() !== '').join(': ');
+        throw new Error(`OpenCode smoke run failed${details ? ` (${details})` : '.'}`);
+      }
+      response = extractRuntimeResponse(result.stdout);
+      if (response === null) throw new Error('OpenCode smoke run returned no assistant response.');
+    } else {
+      const launchResult = await launchRuntimeProcess({
+        runtime: 'opencode',
+        projectId,
+        projectRoot,
+        resume: mode === 'resume',
+        externalSessionId: session.binding.runtimeSessionId,
+        modelRef: session.binding.modelRef,
+        continuationPrompt: continuationPrompt ?? null,
+      });
+      if (!launchResult.started) {
+        const details = [
+          launchResult.exitCode === null ? null : `exit code ${launchResult.exitCode}`,
+          launchResult.stderr,
+        ].filter((value): value is string => value !== null && value.trim() !== '').join(': ');
+        throw new Error(`OpenCode exited before it could start${details ? ` (${details})` : '.'}`);
+      }
+      processId = launchResult.pid;
     }
     const binding: RuntimeBinding = {
       ...session.binding,
@@ -530,10 +570,12 @@ export async function launchExecutionSessionThroughOpenCode(
       projectId,
       sessionId,
       'runtime_launch',
-      `OpenCode ${mode} started${launchResult.pid === null ? '' : ` (process ${launchResult.pid})`}.`,
+      captureResponse
+        ? `OpenCode ${mode} completed a development smoke run.`
+        : `OpenCode ${mode} started${processId === null ? '' : ` (process ${processId})`}.`,
       'opencode',
     );
-    return { session, availability };
+    return { session, availability, response };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'OpenCode could not be launched.';
     await appendSessionEvent(projectId, sessionId, 'runtime_failure', message, 'opencode');

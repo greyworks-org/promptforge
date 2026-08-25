@@ -50,6 +50,9 @@ pub fn run() {
             commands::shell::runtime_status,
             commands::shell::opencode_models,
             commands::shell::launch_runtime,
+            commands::shell::run_runtime,
+            #[cfg(debug_assertions)]
+            commands::shell::dev_smoke_report,
             commands::shell::run_visual_review,
             commands::vscode::open_vscode,
             commands::vscode::vscode_bridge_status,

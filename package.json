@@ -11,6 +11,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "live-smoke": "VITE_PROMPTFORGE_LIVE_SMOKE=1 corepack pnpm tauri dev",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

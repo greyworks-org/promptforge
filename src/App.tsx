@@ -13,6 +13,8 @@ import { PROFILES } from './profiles/registry';
 import { getActiveProjectId } from './services/projectsService';
 import { processVscodeSessionAction, processVscodeProjectAction } from './services/vscodeIntegration';
 
+let developmentSmokeStarted = false;
+
 type ScreenId = 'projects' | 'settings' | 'onboarding' | 'compiler' | 'result' | 'history' | 'handoff' | 'sessions';
 
 function tabClass(active: boolean): string {
@@ -34,6 +36,18 @@ export default function App() {
   useEffect(() => {
     getActiveProjectId().then((id) => { if (id) setActiveProjectId(id); }).catch(() => {});
     void reconcileAllProjects();
+  }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || import.meta.env.VITE_PROMPTFORGE_LIVE_SMOKE !== '1' || developmentSmokeStarted) return;
+    developmentSmokeStarted = true;
+    void import('./dev/liveSmoke').then(async ({ reportLiveSmoke, reportLiveSmokeFailure, runDevelopmentLiveSmoke }) => {
+      try {
+        await reportLiveSmoke(await runDevelopmentLiveSmoke());
+      } catch (error) {
+        try { await reportLiveSmokeFailure(error); } catch { /* the app may be closing */ }
+      }
+    });
   }, []);
 
   useEffect(() => {

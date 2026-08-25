@@ -38,6 +38,13 @@ export interface RuntimeLaunchResult {
   stderr: string | null;
 }
 
+export interface RuntimeRunResult {
+  completed: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string | null;
+}
+
 interface GitValidationResult {
   isRepo: boolean;
 }
@@ -69,6 +76,19 @@ export async function validateRuntimeProject(projectId: string, boundRoot: strin
 /** Launches a fixed runtime in the explicitly validated project root. Continuation text is optional and explicit. */
 export async function launchRuntimeProcess(input: LaunchRuntimeInput): Promise<RuntimeLaunchResult> {
   return invokeIpc<RuntimeLaunchResult>('launch_runtime', {
+    runtime: input.runtime,
+    projectId: input.projectId,
+    projectRoot: input.projectRoot,
+    resume: input.resume,
+    externalSessionId: input.externalSessionId,
+    modelRef: input.modelRef,
+    continuationPrompt: input.continuationPrompt ?? null,
+  });
+}
+
+/** Run a development smoke request to completion through the configured runtime. */
+export async function runRuntimeProcess(input: LaunchRuntimeInput): Promise<RuntimeRunResult> {
+  return invokeIpc<RuntimeRunResult>('run_runtime', {
     runtime: input.runtime,
     projectId: input.projectId,
     projectRoot: input.projectRoot,

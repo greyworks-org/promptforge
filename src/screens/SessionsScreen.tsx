@@ -3,7 +3,6 @@ import {
   finishExecutionSession,
   getExecutionSession,
   getExecutionSessionView,
-  launchExecutionSessionThroughOpenCode,
   listSessionEvents,
   reconcileProjectSessions,
   renderSessionContinuation,
@@ -15,6 +14,7 @@ import {
   verifyExecutionSession,
   type ExecutionVerificationResult,
 } from '../sessions/executionSessionService';
+import { executeSessionViaGateway } from '../gateway/executeSession';
 import type { ExecutionSession, SessionEvent, SessionRuntime } from '../sessions/types';
 import { inspectProjectGuidance, type GuidanceEntry } from '../services/projectGuidance';
 import {
@@ -257,11 +257,19 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
     try {
       const saved = await updateSessionInstruction(projectId, selected.id, newInstruction);
       const taskPrompt = await renderSessionTask(projectId, selected.id, saved.userInstruction);
-      const result = await launchExecutionSessionThroughOpenCode(projectId, selected.id, mode, taskPrompt);
-      setSessions((current) => current.map((session) => session.id === result.session.id ? result.session : session));
+      const result = await executeSessionViaGateway({
+        projectId,
+        sessionId: selected.id,
+        mode,
+        continuationPrompt: taskPrompt,
+      });
+      const launched = result.session;
+      if (launched !== null) {
+        setSessions((current) => current.map((session) => session.id === launched.id ? launched : session));
+      }
       setEvents(await listSessionEvents(projectId, selected.id));
       setPrompt(await renderSessionContinuation(projectId, selected.id));
-      setLaunchFeedback(`STARTED: OpenCode is running in ${projectName}.`);
+      setLaunchFeedback(result.fallbackSummary ?? `STARTED: OpenCode is running in ${projectName}.`);
       setError(null);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'OpenCode launch failed.';

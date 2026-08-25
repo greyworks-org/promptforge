@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { GatewaySettingsSection } from '../components/GatewaySettingsSection';
 import {
   DEFAULT_PROFILE_ID,
   defaultProfile,
@@ -438,6 +439,8 @@ export function SettingsScreen({ deps }: SettingsScreenProps) {
           </ul>
         </div>
       )}
+
+      <GatewaySettingsSection />
     </section>
   );
 }

@@ -28,6 +28,26 @@ pub struct RuntimeLaunchResult {
     pub stderr: Option<String>,
 }
 
+#[cfg(debug_assertions)]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeRunResult {
+    pub completed: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: Option<String>,
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn dev_smoke_report(report: String) -> Result<(), String> {
+    if report.len() > 4_000 {
+        return Err("Development smoke report is too large.".into());
+    }
+    println!("PROMPTFORGE_LIVE_SMOKE {}", report);
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualReviewResult {
@@ -474,6 +494,41 @@ fn runtime_args(
     Ok(args)
 }
 
+#[cfg(debug_assertions)]
+fn runtime_run_args(
+    runtime: &str,
+    resume: bool,
+    external_session_id: Option<String>,
+    model_ref: Option<String>,
+    prompt: Option<String>,
+) -> Result<Vec<String>, String> {
+    if runtime != "opencode" {
+        return Err("Development live smoke only supports the OpenCode runtime.".into());
+    }
+    let mut args = vec!["run".into(), "--format".into(), "json".into()];
+    if let Some(session_id) = external_session_id {
+        if !valid_session_id(&session_id) {
+            return Err("Unsafe OpenCode session id.".into());
+        }
+        args.extend(["--session".into(), session_id]);
+    } else if resume {
+        args.push("--continue".into());
+    }
+    if let Some(model) = model_ref {
+        if !valid_runtime_value(&model, 256) {
+            return Err("Unsafe OpenCode model reference.".into());
+        }
+        args.extend(["--model".into(), model]);
+    }
+    if let Some(prompt) = prompt {
+        if prompt.len() > 65_536 {
+            return Err("OpenCode smoke prompt is too large.".into());
+        }
+        args.push(prompt);
+    }
+    Ok(args)
+}
+
 /// Launches a known runtime with fixed, structured OpenCode flags and an
 /// optional explicit bounded continuation prompt.
 #[tauri::command]
@@ -504,6 +559,87 @@ pub fn launch_runtime(
         model_ref,
         continuation_prompt,
     )
+}
+
+/// Runs one bounded development smoke request through the configured runtime.
+/// This command is intentionally not part of the normal detached launch path.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn run_runtime(
+    app: tauri::AppHandle,
+    runtime: String,
+    project_id: String,
+    project_root: String,
+    resume: bool,
+    external_session_id: Option<String>,
+    model_ref: Option<String>,
+    continuation_prompt: Option<String>,
+) -> Result<RuntimeRunResult, String> {
+    let registered_root = crate::commands::fs::resolve_project_root(&app, &project_id)?;
+    let registered_root_text = registered_root.to_string_lossy().into_owned();
+    if registered_root_text != project_root {
+        return Err(format!(
+            "OpenCode smoke blocked: supplied cwd {} differs from registered project root {}.",
+            project_root, registered_root_text
+        ));
+    }
+    run_runtime_at_root(
+        runtime,
+        project_id,
+        registered_root_text,
+        resume,
+        external_session_id,
+        model_ref,
+        continuation_prompt,
+    )
+}
+
+#[cfg(debug_assertions)]
+fn run_runtime_at_root(
+    runtime: String,
+    project_id: String,
+    project_root: String,
+    resume: bool,
+    external_session_id: Option<String>,
+    model_ref: Option<String>,
+    prompt: Option<String>,
+) -> Result<RuntimeRunResult, String> {
+    let cwd = PathBuf::from(&project_root);
+    if !cwd.is_dir() {
+        return Err(format!("Not a directory: {}", project_root));
+    }
+    if !is_git_repository(&cwd) {
+        return Err(format!(
+            "OpenCode smoke requires a Git repository: {}",
+            project_root
+        ));
+    }
+    if project_id.is_empty() {
+        return Err("OpenCode smoke requires a registered project id.".into());
+    }
+    let executable = resolve_runtime_executable(
+        &runtime,
+        env::var_os("PATH").as_deref(),
+        env::var_os("HOME").as_deref().map(Path::new),
+    )
+    .ok_or_else(|| format!("Unknown runtime: {}", runtime))?;
+    let args = runtime_run_args(&runtime, resume, external_session_id, model_ref, prompt)?;
+    let output = Command::new(executable)
+        .current_dir(&cwd)
+        .args(args)
+        .output()
+        .map_err(|error| format!("Could not run {} smoke: {}", runtime, error))?;
+    let stdout = String::from_utf8_lossy(&output.stdout)
+        .chars()
+        .take(100_000)
+        .collect();
+    let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Ok(RuntimeRunResult {
+        completed: output.status.success(),
+        exit_code: output.status.code(),
+        stdout,
+        stderr: (!stderr_text.is_empty()).then(|| stderr_text.chars().take(20_000).collect()),
+    })
 }
 
 fn visual_review_prompt(instruction: &str, criteria: &[String]) -> String {
@@ -1040,6 +1176,34 @@ mod tests {
                 "Continue this task.".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn runtime_run_args_use_json_events_and_preserve_model_and_prompt() {
+        assert_eq!(
+            runtime_run_args(
+                "opencode",
+                false,
+                None,
+                Some("provider/model".into()),
+                Some("Inspect the active project.".into())
+            )
+            .unwrap(),
+            vec![
+                "run".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+                "--model".to_string(),
+                "provider/model".to_string(),
+                "Inspect the active project.".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn runtime_run_args_reject_unsupported_runtime() {
+        let err = runtime_run_args("codex", false, None, None, Some("read".into())).unwrap_err();
+        assert!(err.contains("only supports the OpenCode runtime"));
     }
 
     #[test]

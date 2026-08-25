@@ -23,7 +23,7 @@ import { classifyTask } from './classify';
  */
 
 /** Preferred agent runtime per provider (existing PromptForge pairings). */
-const PROVIDER_RUNTIME: Record<string, SessionRuntime> = {
+export const PROVIDER_RUNTIME: Record<string, SessionRuntime> = {
   openai: 'codex',
   qwen: 'qwen-code',
   deepseek: 'claude-code',
@@ -71,7 +71,7 @@ const DEFAULT_ORDER = ['openai', 'google', 'qwen', 'deepseek'] as const;
 /** Capability preference for choosing a verifier distinct from the primary. */
 const VERIFIER_ORDER = ['google', 'openai', 'qwen', 'deepseek'] as const;
 
-function providerForModel(modelId: string): string | null {
+export function providerForModel(modelId: string): string | null {
   return MODEL_CATALOG.find((model) => model.id === modelId)?.providerId ?? null;
 }
 
