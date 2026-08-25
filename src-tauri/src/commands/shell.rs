@@ -36,6 +36,7 @@ pub struct RuntimeRunResult {
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: Option<String>,
+    pub runtime_session_id: Option<String>,
 }
 
 #[cfg(debug_assertions)]
@@ -505,7 +506,12 @@ fn runtime_run_args(
     if runtime != "opencode" {
         return Err("Development live smoke only supports the OpenCode runtime.".into());
     }
-    let mut args = vec!["run".into(), "--format".into(), "json".into()];
+    let mut args = vec![
+        "run".into(),
+        "--format".into(),
+        "json".into(),
+        "--auto".into(),
+    ];
     if let Some(session_id) = external_session_id {
         if !valid_session_id(&session_id) {
             return Err("Unsafe OpenCode session id.".into());
@@ -527,6 +533,50 @@ fn runtime_run_args(
         args.push(prompt);
     }
     Ok(args)
+}
+
+#[cfg(debug_assertions)]
+fn extract_runtime_session_id(stdout: &str) -> Option<String> {
+    for line in stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let candidate = event
+            .get("sessionID")
+            .or_else(|| event.get("sessionId"))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                event
+                    .get("part")
+                    .and_then(|part| part.get("sessionID").or_else(|| part.get("sessionId")))
+                    .and_then(serde_json::Value::as_str)
+            });
+        if let Some(candidate) = candidate.filter(|value| valid_session_id(value)) {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(debug_assertions)]
+fn runtime_has_tool_activity(stdout: &str) -> bool {
+    stdout.lines().any(|line| {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            return false;
+        };
+        let Some(event_type) = event.get("type").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        event_type == "tool"
+            || event_type == "tool_use"
+            || event_type == "tool_result"
+            || event_type == "tool_call"
+            || event_type.starts_with("tool.")
+    })
 }
 
 /// Launches a known runtime with fixed, structured OpenCode flags and an
@@ -623,22 +673,75 @@ fn run_runtime_at_root(
         env::var_os("HOME").as_deref().map(Path::new),
     )
     .ok_or_else(|| format!("Unknown runtime: {}", runtime))?;
-    let args = runtime_run_args(&runtime, resume, external_session_id, model_ref, prompt)?;
-    let output = Command::new(executable)
+    let args = runtime_run_args(
+        &runtime,
+        resume,
+        external_session_id.clone(),
+        model_ref.clone(),
+        prompt,
+    )?;
+    let output = Command::new(&executable)
         .current_dir(&cwd)
         .args(args)
         .output()
         .map_err(|error| format!("Could not run {} smoke: {}", runtime, error))?;
-    let stdout = String::from_utf8_lossy(&output.stdout)
+    let mut stdout: String = String::from_utf8_lossy(&output.stdout)
         .chars()
         .take(100_000)
         .collect();
-    let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let mut stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let mut completed = output.status.success();
+    let mut exit_code = output.status.code();
+    let mut runtime_session_id = extract_runtime_session_id(&stdout).or(external_session_id);
+
+    // OpenCode may stop after an intermediate planning turn when no tool call
+    // was emitted. Resume that same runtime session once so capture callers
+    // receive the completed agent result, not the first assistant note.
+    if completed && !runtime_has_tool_activity(&stdout) {
+        if let Some(session_id) = runtime_session_id.clone() {
+            let continuation = "Continue the original task now. The previous assistant message was an intermediate checkpoint, not completion. Use the available tools to inspect the project and finish the requested outcome. Do not return a plan alone. When the outcome is complete, return the final answer with concrete evidence.";
+            let continuation_args = runtime_run_args(
+                &runtime,
+                true,
+                Some(session_id),
+                model_ref,
+                Some(continuation.into()),
+            )?;
+            let continuation_output = Command::new(&executable)
+                .current_dir(&cwd)
+                .args(continuation_args)
+                .output()
+                .map_err(|error| format!("Could not continue {} smoke: {}", runtime, error))?;
+            let continuation_stdout = String::from_utf8_lossy(&continuation_output.stdout)
+                .chars()
+                .take(100_000)
+                .collect::<String>();
+            if !continuation_stdout.is_empty() {
+                stdout.push('\n');
+                stdout.push_str(&continuation_stdout);
+            }
+            let continuation_stderr = String::from_utf8_lossy(&continuation_output.stderr)
+                .trim()
+                .to_string();
+            if !continuation_stderr.is_empty() {
+                if !stderr_text.is_empty() {
+                    stderr_text.push('\n');
+                }
+                stderr_text.push_str(&continuation_stderr);
+            }
+            completed = continuation_output.status.success();
+            exit_code = continuation_output.status.code();
+            runtime_session_id =
+                extract_runtime_session_id(&continuation_stdout).or(runtime_session_id);
+        }
+    }
+
     Ok(RuntimeRunResult {
-        completed: output.status.success(),
-        exit_code: output.status.code(),
+        completed,
+        exit_code,
         stdout,
         stderr: (!stderr_text.is_empty()).then(|| stderr_text.chars().take(20_000).collect()),
+        runtime_session_id,
     })
 }
 
@@ -1193,11 +1296,38 @@ mod tests {
                 "run".to_string(),
                 "--format".to_string(),
                 "json".to_string(),
+                "--auto".to_string(),
                 "--model".to_string(),
                 "provider/model".to_string(),
                 "Inspect the active project.".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn runtime_session_id_is_extracted_from_structured_events() {
+        let stdout = serde_json::json!({
+            "type": "text",
+            "sessionID": "ses_promptforge123",
+            "part": { "text": "intermediate" }
+        })
+        .to_string();
+
+        assert_eq!(
+            extract_runtime_session_id(&stdout),
+            Some("ses_promptforge123".into())
+        );
+    }
+
+    #[test]
+    fn runtime_tool_activity_distinguishes_planning_from_agent_work() {
+        assert!(!runtime_has_tool_activity(
+            &serde_json::json!({ "type": "text", "part": { "text": "plan" } }).to_string()
+        ));
+        assert!(runtime_has_tool_activity(
+            &serde_json::json!({ "type": "tool_use", "sessionID": "ses_promptforge123" })
+                .to_string()
+        ));
     }
 
     #[test]

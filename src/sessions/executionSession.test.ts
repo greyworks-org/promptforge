@@ -536,6 +536,31 @@ describe('execution session continuity', () => {
     expect(await renderSessionContinuation('project-session', created.id)).not.toContain('New user instruction');
   });
 
+  it('persists the OpenCode runtime session discovered during captured execution', async () => {
+    const created = await startExecutionSession({
+      projectId: 'project-session', runtime: 'opencode', task, memory, git,
+    });
+    vi.spyOn(runtimeService, 'detectRuntime').mockResolvedValue({
+      runtime: 'opencode', binary: 'opencode', installed: true, canLaunch: true,
+      supportsResume: true, supportsModelRouting: true, version: '1.18.21',
+      capabilities: ['structured-run-events'], error: null,
+    });
+    vi.spyOn(runtimeService, 'runRuntimeProcess').mockResolvedValue({
+      completed: true,
+      exitCode: 0,
+      stdout: JSON.stringify({
+        type: 'text', sessionID: 'ses_promptforge123', part: { text: 'promptforge-local' },
+      }),
+      stderr: null,
+      runtimeSessionId: 'ses_promptforge123',
+    });
+
+    await launchExecutionSessionThroughOpenCode('project-session', created.id, 'start', 'finish', true);
+
+    expect((await getExecutionSession('project-session', created.id))?.binding.runtimeSessionId)
+      .toBe('ses_promptforge123');
+  });
+
   it('persists checkpoint knowledge for the current project/session and reads it back', async () => {
     const created = await startExecutionSession({
       projectId: 'project-offerpath', runtime: 'opencode',

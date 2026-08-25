@@ -43,6 +43,7 @@ export interface RuntimeRunResult {
   exitCode: number | null;
   stdout: string;
   stderr: string | null;
+  runtimeSessionId?: string | null;
 }
 
 interface GitValidationResult {

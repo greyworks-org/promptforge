@@ -541,6 +541,10 @@ export async function launchExecutionSessionThroughOpenCode(
       }
       response = extractRuntimeResponse(result.stdout);
       if (response === null) throw new Error('OpenCode smoke run returned no assistant response.');
+      session = await updateSessionBinding(projectId, sessionId, {
+        ...session.binding,
+        runtimeSessionId: result.runtimeSessionId ?? session.binding.runtimeSessionId,
+      });
     } else {
       const launchResult = await launchRuntimeProcess({
         runtime: 'opencode',
