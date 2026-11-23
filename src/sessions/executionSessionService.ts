@@ -25,7 +25,13 @@ import {
   type RuntimeAvailability,
 } from '../services/runtimeService';
 import { getOpenCodeModelDiscovery, type OpenCodeModel } from '../services/opencodeModels';
+import type { PreExecutionSelectionMetadata } from '../router/types';
 import { runAutomaticVisualReview, type AutomaticVisualReviewResult } from '../services/visualReview';
+import {
+  executeWithApprovedFallback,
+  type GatewayFallbackEvent,
+  type GatewayFallbackInput,
+} from '../services/providerGateway';
 import { adapterFor } from './adapters';
 import { extractRuntimeResponse } from '../gateway/runtimeResponse';
 import { deriveContinuationState } from '../handoff/continuationState';
@@ -33,6 +39,7 @@ import {
   emptySessionState,
   emptyRuntimeBinding,
   runtimeSchema,
+  type TaskState,
   type CanonicalSessionState,
   type ExecutionSession,
   type SessionEvent,
@@ -42,6 +49,12 @@ import {
   sessionModelSelectionSchema,
   type SessionModelSelection,
 } from './types';
+import {
+  createTaskState,
+  taskStateUpdateFromEvent,
+  updateTaskState as mergeTaskState,
+  type TaskStateUpdate,
+} from './taskState';
 
 let testRunner: QueryRunner | null = null;
 export function setDbForTests(runner: QueryRunner | null): void { testRunner = runner; }
@@ -64,6 +77,13 @@ function id(prefix: string): string {
 
 function initialState(task: TaskSpec | null, memory: MemoryRecord): CanonicalSessionState {
   const state = emptySessionState();
+  const taskState = createTaskState({
+    currentGoal: task?.objective ?? '',
+    decisionsMade: memory.decisions.map((item) => item.text),
+    filesChanged: memory.relevantFiles,
+    currentBlocker: memory.blockers[0]?.text ?? null,
+    nextStep: task?.acceptance_criteria[0] ?? '',
+  });
   return {
     ...state,
     objective: task?.objective ?? '',
@@ -72,6 +92,7 @@ function initialState(task: TaskSpec | null, memory: MemoryRecord): CanonicalSes
     decisions: memory.decisions.map((item) => item.text),
     blockers: memory.blockers.map((item) => item.text),
     relevantFiles: memory.relevantFiles,
+    taskState,
   };
 }
 
@@ -89,6 +110,19 @@ export interface StartSessionInput {
   memory?: MemoryRecord;
   git?: GitSnapshot;
   binding?: RuntimeBinding;
+  /** Selection evidence recorded before the runtime starts. */
+  preExecutionSelection?: PreExecutionSelectionMetadata;
+}
+
+function selectionEventMetadata(selection: PreExecutionSelectionMetadata): Record<string, string> {
+  return {
+    router_primary: selection.routerPrimary,
+    candidate_models: JSON.stringify(selection.candidateModels),
+    availability: JSON.stringify(selection.availability),
+    final_model: selection.finalModel,
+    primary_skipped: String(selection.primarySkipped),
+    reason: selection.reason,
+  };
 }
 
 function validateSessionInputOwnership(input: StartSessionInput): void {
@@ -138,7 +172,14 @@ export async function startExecutionSession(input: StartSessionInput): Promise<E
     baseCommit: memory.baseCommit ?? git.head?.hash ?? null,
     lastKnownHead: git.head?.hash ?? null,
   });
-  await appendSessionEvent(input.projectId, session.id, 'started', `Started on ${session.runtime}.`, session.runtime);
+  await appendSessionEvent(
+    input.projectId,
+    session.id,
+    'started',
+    `Started on ${session.runtime}.`,
+    session.runtime,
+    input.preExecutionSelection === undefined ? undefined : selectionEventMetadata(input.preExecutionSelection),
+  );
   return (await getExecutionSession(input.projectId, session.id))!;
 }
 
@@ -264,8 +305,90 @@ export async function appendSessionEvent(
   const event = await sessions.appendEvent({
     id: id('event'), projectId, sessionId, kind, runtime: runtime ?? session.runtime, content, metadata,
   });
-  await sessions.update(projectId, sessionId, {});
+  const taskStateUpdate = taskStateUpdateFromEvent({ kind, content, metadata: metadata ?? {} });
+  if (Object.keys(taskStateUpdate).length > 0) {
+    const taskState = mergeTaskState(taskStateForSession(session), taskStateUpdate);
+    await sessions.update(projectId, sessionId, { state: applyTaskState(session.state, taskState) });
+  } else {
+    await sessions.update(projectId, sessionId, {});
+  }
   return event;
+}
+
+/** Execute approved gateway candidates and persist a successful runtime fallback. */
+export async function executeSessionWithApprovedFallback<T>(input: GatewayFallbackInput<T> & {
+  projectId: string;
+  sessionId: string;
+}): Promise<T> {
+  const { projectId, sessionId, onFallback: callerOnFallback, ...gatewayInput } = input;
+  return executeWithApprovedFallback({
+    ...gatewayInput,
+    onFallback: async (event: GatewayFallbackEvent) => {
+      let session = await getExecutionSession(projectId, sessionId);
+      if (session === null) throw new Error('Execution session was not found for the fallback event.');
+      if (session.runtime !== event.finalRuntime) {
+        session = await switchSessionRuntime(projectId, sessionId, event.finalRuntime);
+      }
+      await updateSessionBinding(projectId, sessionId, {
+        ...session.binding,
+        providerId: event.finalProviderId ?? session.binding.providerId,
+        modelId: event.finalModel,
+        modelRef: event.finalModelRef,
+      });
+      await appendSessionEvent(
+        projectId,
+        sessionId,
+        'runtime_fallback',
+        `Fallback used: ${event.primaryModel} → ${event.fallbackModel} (${event.failureReason}).`,
+        event.finalRuntime,
+        {
+          primary_model: event.primaryModel,
+          fallback_model: event.fallbackModel,
+          failure_code: event.failureCode,
+          failure_reason: event.failureReason,
+          gateway: event.gateway,
+          execution_ref: event.executionRef ?? '',
+          final_model: event.finalModel,
+          final_model_ref: event.finalModelRef ?? '',
+        },
+      );
+      await callerOnFallback?.(event);
+    },
+  });
+}
+
+function taskStateForSession(session: ExecutionSession): TaskState {
+  return session.state.taskState ?? createTaskState({
+    currentGoal: session.state.objective,
+    decisionsMade: session.state.decisions,
+    filesChanged: session.state.relevantFiles,
+    currentBlocker: session.state.blockers[0] ?? null,
+    nextStep: session.state.lastAction ?? '',
+  });
+}
+
+function applyTaskState(state: CanonicalSessionState, taskState: TaskState): CanonicalSessionState {
+  return {
+    ...state,
+    objective: taskState.currentGoal || state.objective,
+    decisions: taskState.decisionsMade,
+    blockers: taskState.currentBlocker === null ? [] : [taskState.currentBlocker],
+    relevantFiles: taskState.filesChanged,
+    lastAction: taskState.nextStep || state.lastAction,
+    taskState,
+  };
+}
+
+/** Persist compact progress without requiring a model-generated summary. */
+export async function updateSessionTaskState(
+  projectId: string,
+  sessionId: string,
+  update: TaskStateUpdate,
+): Promise<ExecutionSession> {
+  const session = await getExecutionSession(projectId, sessionId);
+  if (session === null) throw new Error('Execution session was not found for this project.');
+  const taskState = mergeTaskState(taskStateForSession(session), update);
+  return updateSessionState(projectId, sessionId, applyTaskState(session.state, taskState));
 }
 
 /** Persist local checkpoint knowledge independently of runtime execution state. */

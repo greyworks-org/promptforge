@@ -1,6 +1,7 @@
 import type { HandoffSnapshot } from './snapshot';
 import { deriveContinuationState, type ContinuationState } from './continuationState';
 import { filterHandoffDiffStat, filterHandoffPaths } from './metadata';
+import { renderTaskState } from '../sessions/taskState';
 
 export type HandoffTarget = 'Codex' | 'Claude Code' | 'Qwen Code' | 'OpenCode (Gemini)';
 
@@ -77,6 +78,8 @@ export function renderCurrentContinuation(
     '',
     '## Continue with',
     executionLabel(state.continueWith),
+    '',
+    ...renderTaskState(state.taskState),
     '',
     '## Current handoff target',
     target,

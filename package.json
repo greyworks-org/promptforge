@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "mock-provider": "node tools/mock-provider/server.mjs",
+    "tauri:live-smoke": "VITE_PROMPTFORGE_LIVE_SMOKE=1 tauri dev",
     "validate:opencode-capability": "node tools/validate-opencode-capability.mjs",
     "tauri": "tauri"
   },

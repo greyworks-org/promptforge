@@ -54,6 +54,6 @@ describe('ExecutionPlanPreview', () => {
     render(
       <ExecutionPlanPreview rawRequest="Research the best database for our workload" profiles={ALL_PROVIDERS} />,
     );
-    expect(screen.getByText(/manual model\/runtime selection still takes precedence/)).toBeTruthy();
+    expect(screen.getByText(/manual model\/runtime choice overrides it/)).toBeTruthy();
   });
 });

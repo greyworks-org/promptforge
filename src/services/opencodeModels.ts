@@ -11,7 +11,7 @@ export const openCodeModelSchema = z.object({
   displayName: z.string().min(1),
   available: z.boolean(),
   configured: z.boolean(),
-  availability: z.enum(['available', 'configured', 'unknown']),
+  availability: z.enum(['available', 'configured', 'unknown', 'unavailable', 'quota_exhausted', 'provider_unavailable']),
 }).strict();
 export type OpenCodeModel = z.infer<typeof openCodeModelSchema>;
 
@@ -60,4 +60,3 @@ export async function getOpenCodeModelDiscovery(
   if (!selected) return discovery;
   return { ...discovery, models: [...discovery.models, selected] };
 }
-

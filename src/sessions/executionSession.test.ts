@@ -13,6 +13,7 @@ import * as gitStateService from '../services/gitState';
 import {
   appendSessionEvent,
   deriveExecutionSessionControls,
+  executeSessionWithApprovedFallback,
   ensureExecutionSession,
   finishExecutionSession,
   getExecutionSession,
@@ -131,6 +132,78 @@ afterEach(async () => {
 });
 
 describe('execution session continuity', () => {
+  it('persists approved runtime fallback metadata, final model, and task state', async () => {
+    const created = await startExecutionSession({
+      projectId: 'project-session', runtime: 'codex', task, memory, git,
+      binding: {
+        ...emptyRuntimeBinding(), providerId: 'openai', modelId: 'luna-5.6-high', modelRef: 'openai/luna',
+      },
+    });
+    const result = await executeSessionWithApprovedFallback({
+      projectId: 'project-session', sessionId: created.id,
+      primary: {
+        modelId: 'luna-5.6-high', runtime: 'codex', providerId: 'openai', modelRef: 'openai/luna',
+        approvedModelIds: ['luna-5.6-high', 'qwen-3.8-max'], gateway: 'direct', executionRef: 'exec-session-1',
+      },
+      approvedFallbacks: [{
+        modelId: 'qwen-3.8-max', runtime: 'qwen-code', providerId: 'qwen', modelRef: 'qwen/qwen-3.8-max',
+        approvedModelIds: ['luna-5.6-high', 'qwen-3.8-max'], gateway: 'direct', executionRef: 'exec-session-1',
+      }],
+      execute: async (candidate) => {
+        if (candidate.modelId === 'luna-5.6-high') throw new Error('QUOTA_EXHAUSTED');
+        return candidate.modelId;
+      },
+    });
+
+    expect(result).toBe('qwen-3.8-max');
+    const session = await getExecutionSession('project-session', created.id);
+    expect(session?.runtime).toBe('qwen-code');
+    expect(session?.binding).toMatchObject({ providerId: 'qwen', modelId: 'qwen-3.8-max', modelRef: 'qwen/qwen-3.8-max' });
+    expect(session?.state.taskState?.decisionsMade).toContain('Fallback used: luna-5.6-high → qwen-3.8-max (quota exhausted).');
+    expect(session?.state.taskState?.nextStep).toBe('Continue and verify with qwen-3.8-max.');
+    const fallback = (await listSessionEvents('project-session', created.id)).find((event) => event.kind === 'runtime_fallback');
+    expect(fallback?.metadata).toMatchObject({
+      primary_model: 'luna-5.6-high', fallback_model: 'qwen-3.8-max', failure_code: 'QUOTA_EXHAUSTED',
+      failure_reason: 'quota exhausted', gateway: 'direct', execution_ref: 'exec-session-1', final_model: 'qwen-3.8-max',
+    });
+  });
+
+  it('does not persist a fallback event when the primary execution succeeds', async () => {
+    const created = await startExecutionSession({
+      projectId: 'project-session', runtime: 'codex', task, memory, git,
+      binding: { ...emptyRuntimeBinding(), providerId: 'openai', modelId: 'luna-5.6-high', modelRef: 'openai/luna' },
+    });
+    await expect(executeSessionWithApprovedFallback({
+      projectId: 'project-session', sessionId: created.id,
+      primary: { modelId: 'luna-5.6-high', runtime: 'codex', approvedModelIds: ['luna-5.6-high', 'qwen-3.8-max'], gateway: 'direct', executionRef: 'exec-primary' },
+      approvedFallbacks: [{ modelId: 'qwen-3.8-max', runtime: 'qwen-code', approvedModelIds: ['luna-5.6-high', 'qwen-3.8-max'], gateway: 'direct', executionRef: 'exec-primary' }],
+      execute: async (candidate) => candidate.modelId,
+    })).resolves.toBe('luna-5.6-high');
+    expect((await listSessionEvents('project-session', created.id)).some((event) => event.kind === 'runtime_fallback')).toBe(false);
+  });
+
+  it('records pre-execution routing evidence on the session start event', async () => {
+    const created = await startExecutionSession({
+      projectId: 'project-session', runtime: 'opencode', task, memory, git,
+      preExecutionSelection: {
+        routerPrimary: 'luna-5.6-high',
+        candidateModels: ['luna-5.6-high', 'qwen-3.8-max'],
+        availability: { 'luna-5.6-high': 'quota_exhausted', qwen: 'available' },
+        finalModel: 'qwen-3.8-max',
+        primarySkipped: true,
+        reason: 'Luna 5.6 High skipped: quota unavailable. Qwen 3.8 Max selected.',
+      },
+    });
+    const started = (await listSessionEvents('project-session', created.id))[0];
+    expect(started.metadata).toMatchObject({
+      router_primary: 'luna-5.6-high',
+      final_model: 'qwen-3.8-max',
+      primary_skipped: 'true',
+    });
+    expect(JSON.parse(started.metadata.candidate_models)).toEqual(['luna-5.6-high', 'qwen-3.8-max']);
+    expect(JSON.parse(started.metadata.availability)).toEqual({ 'luna-5.6-high': 'quota_exhausted', qwen: 'available' });
+  });
+
   it('exposes safe OpenCode control eligibility from canonical state and events', async () => {
     const created = await startExecutionSession({
       projectId: 'project-session', runtime: 'opencode', task, memory, git,

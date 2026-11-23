@@ -1,6 +1,7 @@
 import type { ExecutionSession, SessionEvent, SessionRuntime } from './types';
 import type { TaskSpec } from '../schemas/taskspec';
 import type { ContinuationState } from '../handoff/continuationState';
+import { renderTaskState } from './taskState';
 
 export interface RuntimeAdapter {
   runtime: SessionRuntime;
@@ -54,6 +55,8 @@ function commonContinuation(session: ExecutionSession, _events: SessionEvent[], 
     '',
     '## Continue with',
     `- ${executionLabel(taskState.continueWith)}`,
+    '',
+    ...renderTaskState(taskState.taskState),
   ];
   if (taskState.checkpointNotes.length > 0) {
     lines.push('', '## Checkpoint knowledge', ...taskState.checkpointNotes.map((item) => `- ${item}`));

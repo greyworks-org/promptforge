@@ -235,6 +235,8 @@ describe('derived continuation state', () => {
     expect(qwen).toContain('qwen/qwen-3.8-max');
     expect(qwen).toContain('Last execution');
     expect(qwen).toContain('Continue with');
+    expect(qwen).toContain('## Compact task state');
+    expect(qwen).toContain('Current goal: Finish the continuity slice.');
     expect(qwen).toContain('Acceptance three');
     expect(qwen).not.toContain('RAW TRANSCRIPT');
   });

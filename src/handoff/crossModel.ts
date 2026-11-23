@@ -6,6 +6,7 @@ import type { TaskSpec } from '../schemas/taskspec';
 import { filterHandoffPaths } from './metadata';
 import { completionControlBlock, scopeLockBlock } from '../renderers/shared';
 import { deriveContinuationState } from './continuationState';
+import { renderTaskState, taskStateSchema } from '../sessions/taskState';
 
 export const handoffStatusSchema = z.enum(['prepared', 'launched', 'failed']);
 export type HandoffStatus = z.infer<typeof handoffStatusSchema>;
@@ -31,6 +32,8 @@ export const continuationPackageSchema = z.object({
   validationEvidence: z.array(z.string()),
   acceptanceRequiringVerification: z.array(z.string()),
   knownBlockers: z.array(z.string()),
+  /** The bounded state is the default cross-model payload. */
+  taskState: taskStateSchema.optional(),
   immediateNextAction: z.string(),
   projectStateReferences: z.array(z.string()),
   sourceExecution: executionReferenceSchema,
@@ -64,12 +67,6 @@ export type HandoffArtifact = z.infer<typeof handoffArtifactSchema>;
 function unique(items: string[]): string[] {
   return [...new Set(items.map((item) => item.trim()).filter((item) => item.length > 0))];
 }
-function checkpointNotes(events: SessionEvent[]): string[] {
-  return unique(events
-    .filter((event) => event.kind === 'checkpoint' || event.kind === 'user_note')
-    .map((event) => event.content));
-}
-
 function changedFiles(snapshot: HandoffSnapshot, source: ExecutionSession): string[] {
   const semantic = snapshot.memory.semanticContext?.status === 'fresh'
     ? snapshot.memory.semanticContext.snapshot?.changed_files.map((file) => file.path) ?? []
@@ -153,11 +150,12 @@ export function buildContinuationPackage(input: BuildContinuationPackageInput): 
     observedPartial,
     decisions,
     constraints,
-    checkpointNotes: checkpointNotes(sourceEvents),
+    checkpointNotes: state.checkpointNotes,
     changedFiles: changedFiles(snapshot, sourceSession),
     validationEvidence,
     acceptanceRequiringVerification,
     knownBlockers,
+    taskState: state.taskState,
     immediateNextAction,
     projectStateReferences: ['AGENTS.md', 'docs/PROJECT_STATE.md'],
     sourceExecution: source,
@@ -194,6 +192,7 @@ export function renderContinuationPackage(input: Omit<ContinuationPackage, 'rend
     ...list('Validation evidence', input.validationEvidence),
     ...list('Acceptance requiring verification', input.acceptanceRequiringVerification),
     ...list('Known blockers', input.knownBlockers),
+    ...(input.taskState ? [...renderTaskState(input.taskState), ''] : []),
     'Immediate continuation:',
     input.immediateNextAction,
     '',

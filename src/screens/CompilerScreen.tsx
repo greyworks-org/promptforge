@@ -9,8 +9,11 @@ import { recordCompileSuccess } from '../services/memoryService';
 import { hasApiKey } from '../services/providerService';
 import { listProfiles, loadSelectedModelId, saveSelectedModelId } from '../services/settingsService';
 import { resolveExecutionProfile } from '../services/providerRegistry';
-import { DEFAULT_MODEL_ID, MODEL_CATALOG, resolveCatalogModel, runtimeModelRef } from '../models/catalog';
+import { MODEL_CATALOG, resolveCatalogModel, runtimeModelRef } from '../models/catalog';
+import { availableCatalogModelIds, recommendAndSelectExecutionPlan } from '../router/route';
+import type { ExplicitSelection } from '../router/types';
 import { ensureExecutionSession } from '../sessions/executionSessionService';
+import type { SessionRuntime } from '../sessions/types';
 import { getMemory } from '../services/memoryService';
 import { getCompilationForProject } from '../services/historyService';
 import { inspectProjectGuidance } from '../services/projectGuidance';
@@ -32,6 +35,20 @@ export interface CompilerScreenProps {
   initialRequest?: string;
 }
 
+const AUTO_MODEL_ID = 'auto';
+const AUTO_RUNTIME = 'auto' as const;
+type CompilerRuntimeChoice = SessionRuntime | typeof AUTO_RUNTIME;
+
+function explicitSelectionFor(
+  modelId: string,
+  runtime: CompilerRuntimeChoice,
+): ExplicitSelection {
+  return {
+    modelId: modelId === AUTO_MODEL_ID ? null : modelId,
+    runtime: runtime === AUTO_RUNTIME ? null : runtime,
+  };
+}
+
 export function CompilerScreen({
   activeProjectId,
   initialRequest,
@@ -39,8 +56,8 @@ export function CompilerScreen({
   const [rawRequest, setRawRequest] = useState(initialRequest ?? '');
   const [taskType, setTaskType] = useState('auto');
   const [depth, setDepth] = useState('auto');
-  const [targetRuntime, setTargetRuntime] = useState('claude-code');
-  const [selectedModelId, setSelectedModelId] = useState<string>(DEFAULT_MODEL_ID);
+  const [targetRuntime, setTargetRuntime] = useState<CompilerRuntimeChoice>(AUTO_RUNTIME);
+  const [selectedModelId, setSelectedModelId] = useState<string>(AUTO_MODEL_ID);
   const [availableProfiles, setAvailableProfiles] = useState<ProviderProfile[]>([]);
 
   const [state, setState] = useState<PipelineState | null>(null);
@@ -51,10 +68,10 @@ export function CompilerScreen({
   useEffect(() => {
     Promise.all([listProfiles(), loadSelectedModelId()]).then(([profiles, savedModelId]) => {
       setAvailableProfiles(profiles);
-      setSelectedModelId(MODEL_CATALOG.some((model) => model.id === savedModelId) ? savedModelId : DEFAULT_MODEL_ID);
+      setSelectedModelId(MODEL_CATALOG.some((model) => model.id === savedModelId) ? savedModelId : AUTO_MODEL_ID);
     }).catch(() => {
       setAvailableProfiles([]);
-      setSelectedModelId(DEFAULT_MODEL_ID);
+      setSelectedModelId(AUTO_MODEL_ID);
     });
   }, []);
 
@@ -166,7 +183,19 @@ export function CompilerScreen({
       return;
     }
 
-    const selected = resolveCatalogModel(selectedModelId, availableProfiles);
+    const explicitSelection = explicitSelectionFor(selectedModelId, targetRuntime);
+    const routed = recommendAndSelectExecutionPlan(
+      rawRequest,
+      availableCatalogModelIds(availableProfiles),
+      explicitSelection,
+    );
+    const executionSelection = routed.selection;
+    if (executionSelection === null) {
+      setError('No configured model is available for this task. Configure a provider in Settings.');
+      return;
+    }
+
+    const selected = resolveCatalogModel(executionSelection.modelId, availableProfiles);
     if (!selected.ok) { setError(selected.error); return; }
     const selectedProfile = selected.value.profile;
     if (!(await hasApiKey(selectedProfile.id))) {
@@ -175,7 +204,7 @@ export function CompilerScreen({
     }
 
     // Validate runtime + provider + model combination.
-    const resolved = resolveExecutionProfile(targetRuntime, `${selectedProfile.providerId ?? ''} ${selectedProfile.label}`, selectedProfile.modelId);
+    const resolved = resolveExecutionProfile(executionSelection.runtime, `${selectedProfile.providerId ?? ''} ${selectedProfile.label}`, selectedProfile.modelId);
     if (!resolved.ok) { setError(resolved.error); return; }
 
     setError(null);
@@ -242,12 +271,13 @@ export function CompilerScreen({
           await recordCompileSuccess(activeProjectId, compilation.id);
           await ensureExecutionSession({
             projectId: activeProjectId,
-            runtime: result.taskSpec.agent_runtime,
+            runtime: executionSelection.runtime,
             task: result.taskSpec,
             compilation,
+            preExecutionSelection: executionSelection.metadata,
             binding: {
               providerId: selectedProfile.providerId ?? selected.value.model.providerId,
-              modelId: selectedProfile.modelId,
+              modelId: executionSelection.modelId,
               modelRef: runtimeModelRef(selectedProfile),
               variant: null,
               runtimeSessionId: null,
@@ -333,7 +363,11 @@ export function CompilerScreen({
       </label>
 
       {/* Router recommendation before execution; manual selection stays authoritative. */}
-      <ExecutionPlanPreview rawRequest={rawRequest} profiles={availableProfiles} />
+      <ExecutionPlanPreview
+        rawRequest={rawRequest}
+        profiles={availableProfiles}
+        explicitSelection={explicitSelectionFor(selectedModelId, targetRuntime)}
+      />
 
       {/* Selectors */}
       <div className="grid grid-cols-3 gap-4">
@@ -368,7 +402,8 @@ export function CompilerScreen({
 
         <label className="grid gap-1 text-sm">
           <span className="font-medium">Target runtime</span>
-          <select className={selectClass} value={targetRuntime} onChange={(e) => setTargetRuntime(e.target.value)} disabled={busy}>
+          <select className={selectClass} value={targetRuntime} onChange={(e) => setTargetRuntime(e.target.value as CompilerRuntimeChoice)} disabled={busy}>
+            <option value="auto">Automatic</option>
             <option value="claude-code">Claude Code</option>
             <option value="qwen-code">Qwen Code</option>
             <option value="codex">Codex CLI</option>
@@ -383,6 +418,7 @@ export function CompilerScreen({
             onChange={(e) => { setSelectedModelId(e.target.value); void saveSelectedModelId(e.target.value); }}
             disabled={busy}
           >
+            <option value="auto">Automatic</option>
             {MODEL_CATALOG.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
           </select>
           <span className="text-xs text-zinc-400">Used for this task compilation.</span>

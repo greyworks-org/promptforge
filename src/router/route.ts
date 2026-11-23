@@ -7,6 +7,10 @@ import type {
   ExplicitSelection,
   ResolvedExecutionSelection,
   RoutingRecommendation,
+  ModelAvailability,
+  ModelAvailabilityState,
+  PreExecutionSelection,
+  PreExecutionSelectionMetadata,
   RouterReasoningEffort,
   TaskClassification,
 } from './types';
@@ -73,6 +77,154 @@ const VERIFIER_ORDER = ['google', 'openai', 'qwen', 'deepseek'] as const;
 
 export function providerForModel(modelId: string): string | null {
   return MODEL_CATALOG.find((model) => model.id === modelId)?.providerId ?? null;
+}
+
+const UNAVAILABLE_STATES: readonly ModelAvailabilityState[] = [
+  'unavailable', 'quota_exhausted', 'provider_unavailable',
+];
+
+function modelAvailability(
+  modelId: string,
+  items: ModelAvailability[],
+): ModelAvailabilityState {
+  return items.find((item) => item.modelId === modelId)?.state ?? 'unknown';
+}
+
+function availabilityMap(items: ModelAvailability[], candidateModels: string[]): Record<string, ModelAvailabilityState> {
+  return Object.fromEntries(candidateModels.map((modelId) => [modelId, modelAvailability(modelId, items)]));
+}
+
+function availabilityReason(state: ModelAvailabilityState): string {
+  if (state === 'quota_exhausted') return 'quota unavailable';
+  if (state === 'provider_unavailable') return 'provider unavailable';
+  if (state === 'unavailable') return 'unavailable';
+  if (state === 'available') return 'available';
+  return 'availability unknown';
+}
+
+function candidateScore(
+  modelId: string,
+  index: number,
+  candidateCount: number,
+  classification: TaskClassification | null,
+): number {
+  const model = catalogModel(modelId);
+  if (model === null) return candidateCount - index;
+
+  // Router order remains the tie breaker. Suitability and quality only move a
+  // candidate when the classification gives a concrete reason to do so.
+  let score = (candidateCount - index) * 10;
+  if (classification?.flags.needsCoding) {
+    score += model.providerId === 'google' ? 0 : 4;
+  }
+  if (classification?.flags.needsResearch || classification?.flags.needsMultimodal || classification?.flags.needsLargeContext) {
+    score += model.providerId === 'google' ? 8 : model.providerId === 'openai' ? 4 : 1;
+  }
+  if (classification?.complexity === 'high') {
+    score += model.qualityRank * 8;
+  } else if (classification?.preferences.costSensitivity === 'high') {
+    const costScore = model.costTier === 'low' ? 14 : model.costTier === 'medium' ? 18 : 0;
+    score += costScore;
+  }
+  return score;
+}
+
+function selectionReason(
+  selectedModel: string,
+  primaryModel: string,
+  primaryState: ModelAvailabilityState,
+  classification: TaskClassification | null,
+): string {
+  const selectedLabel = catalogModel(selectedModel)?.displayName ?? selectedModel;
+  const primaryLabel = catalogModel(primaryModel)?.displayName ?? primaryModel;
+  const costSensitive = classification?.preferences.costSensitivity === 'high' && classification.complexity !== 'high';
+  const cost = classification?.preferences.costSensitivity === 'high' && classification.complexity !== 'high'
+    ? ', lower cost'
+    : '';
+  const suitability = classification?.flags.needsCoding ? 'suitable for this coding task' : 'suitable for this task';
+  if (selectedModel !== primaryModel) {
+    const skipReason = UNAVAILABLE_STATES.includes(primaryState) || !costSensitive
+      ? availabilityReason(primaryState)
+      : 'lower cost';
+    return `${primaryLabel} skipped: ${skipReason}. ${selectedLabel} selected.`;
+  }
+  return `${selectedLabel} selected: ${suitability}${cost}, ${availabilityReason(primaryState)}.`;
+}
+
+/**
+ * Selects a concrete model before execution. Router candidates are the only
+ * automatic candidate set. Unknown state never removes a candidate.
+ */
+export function selectPreExecutionModel(input: {
+  explicit: ExplicitSelection | null;
+  recommendation: RoutingRecommendation | null;
+  classification?: TaskClassification | null;
+  availability: ModelAvailability[];
+  configuredModelIds: string[];
+}): PreExecutionSelection | null {
+  const { explicit, recommendation, classification = null, availability, configuredModelIds } = input;
+  const configured = new Set(configuredModelIds);
+
+  if (explicit?.modelId) {
+    const state = modelAvailability(explicit.modelId, availability);
+    if (!configured.has(explicit.modelId) || UNAVAILABLE_STATES.includes(state)) {
+      const label = catalogModel(explicit.modelId)?.displayName ?? explicit.modelId;
+      throw new Error(`Manual model selection unavailable: ${label}.`);
+    }
+    const runtime = explicit.runtime
+      ?? PROVIDER_RUNTIME[providerForModel(explicit.modelId) ?? '']
+      ?? 'codex';
+    const candidateModels = recommendation === null
+      ? [explicit.modelId]
+      : [...new Set([recommendation.primaryModel, ...recommendation.fallbackModels])];
+    const metadata: PreExecutionSelectionMetadata = {
+      routerPrimary: recommendation?.primaryModel ?? explicit.modelId,
+      candidateModels,
+      availability: availabilityMap(availability, candidateModels),
+      finalModel: explicit.modelId,
+      primarySkipped: false,
+      reason: `${catalogModel(explicit.modelId)?.displayName ?? explicit.modelId} selected by manual override.`,
+    };
+    return { modelId: explicit.modelId, runtime, source: 'explicit', runtimeModelRef: explicit.runtimeModelRef ?? null, metadata };
+  }
+
+  if (recommendation !== null) {
+    const candidateModels = [...new Set([recommendation.primaryModel, ...recommendation.fallbackModels])];
+    const eligible = candidateModels.filter((modelId) => !UNAVAILABLE_STATES.includes(modelAvailability(modelId, availability)));
+    if (eligible.length === 0) return null;
+    const selectedModel = eligible
+      .map((modelId) => ({ modelId, score: candidateScore(modelId, candidateModels.indexOf(modelId), candidateModels.length, classification) }))
+      .sort((left, right) => right.score - left.score || candidateModels.indexOf(left.modelId) - candidateModels.indexOf(right.modelId))[0].modelId;
+    const primaryState = modelAvailability(recommendation.primaryModel, availability);
+    const runtime = PROVIDER_RUNTIME[providerForModel(selectedModel) ?? ''] ?? 'codex';
+    const metadata: PreExecutionSelectionMetadata = {
+      routerPrimary: recommendation.primaryModel,
+      candidateModels,
+      availability: availabilityMap(availability, candidateModels),
+      finalModel: selectedModel,
+      primarySkipped: selectedModel !== recommendation.primaryModel,
+      reason: selectionReason(selectedModel, recommendation.primaryModel, primaryState, classification),
+    };
+    return { modelId: selectedModel, runtime, source: 'router', runtimeModelRef: null, metadata };
+  }
+
+  const fallback = configuredModelIds.find((modelId) => !UNAVAILABLE_STATES.includes(modelAvailability(modelId, availability)));
+  if (fallback === undefined) return null;
+  const metadata: PreExecutionSelectionMetadata = {
+    routerPrimary: fallback,
+    candidateModels: [fallback],
+    availability: availabilityMap(availability, [fallback]),
+    finalModel: fallback,
+    primarySkipped: false,
+    reason: `${catalogModel(fallback)?.displayName ?? fallback} selected as the configured fallback, ${availabilityReason(modelAvailability(fallback, availability))}.`,
+  };
+  return {
+    modelId: fallback,
+    runtime: PROVIDER_RUNTIME[providerForModel(fallback) ?? ''] ?? 'codex',
+    source: 'fallback',
+    runtimeModelRef: null,
+    metadata,
+  };
 }
 
 function modelIdForProvider(providerId: string, availableModelIds: string[]): string | null {
@@ -217,6 +369,56 @@ export function recommendExecutionPlan(
   return { classification, recommendation: routeTask(classification, availableModelIds) };
 }
 
+export interface ResolvedExecutionPlan extends ExecutionPlanRecommendation {
+  selection: PreExecutionSelection | null;
+}
+
+/**
+ * Resolve the same recommendation and pre-execution selection used by the
+ * preview. Availability is intentionally unknown here because configured
+ * model identity is the only non-generative evidence available at compile
+ * time. Runtime availability is applied again immediately before execution.
+ */
+export function recommendAndSelectExecutionPlan(
+  rawText: string,
+  configuredModelIds: string[],
+  explicit: ExplicitSelection | null = null,
+): ResolvedExecutionPlan {
+  const availableModelIds = [...new Set(configuredModelIds)];
+  const routed = recommendExecutionPlan(rawText, availableModelIds);
+  const hasExplicitModel = Boolean(explicit?.modelId?.trim());
+  const hasExplicitRuntime = Boolean(explicit?.runtime);
+  const effectiveExplicit = hasExplicitModel || hasExplicitRuntime ? explicit : null;
+  const manualRuntime = explicit?.runtime;
+  const selection = selectPreExecutionModel({
+    classification: routed.classification,
+    explicit: effectiveExplicit?.modelId ? effectiveExplicit : null,
+    recommendation: routed.recommendation,
+    availability: routed.recommendation === null
+      ? availableModelIds.map((modelId) => ({ modelId, state: 'unknown' as const }))
+      : [...new Set([routed.recommendation.primaryModel, ...routed.recommendation.fallbackModels])]
+        .map((modelId) => ({ modelId, state: 'unknown' as const })),
+    configuredModelIds: availableModelIds,
+  });
+
+  if (selection === null || !hasExplicitRuntime || manualRuntime === null || manualRuntime === undefined) {
+    return { ...routed, selection };
+  }
+
+  return {
+    ...routed,
+    selection: {
+      ...selection,
+      runtime: manualRuntime,
+      source: 'explicit',
+      metadata: {
+        ...selection.metadata,
+        reason: `${selection.metadata.finalModel} selected with manual runtime override: ${manualRuntime}.`,
+      },
+    },
+  };
+}
+
 /** Catalog model ids whose provider profile is fully configured. */
 export function availableCatalogModelIds(profiles: ProviderProfile[]): string[] {
   return MODEL_CATALOG
@@ -237,51 +439,51 @@ export function resolveExecutionSelection(input: {
   recommendation: RoutingRecommendation | null;
   defaultModelId: string;
   availableModelIds: string[];
+  classification?: TaskClassification | null;
 }): ResolvedExecutionSelection | null {
-  const { explicit, recommendation, defaultModelId, availableModelIds } = input;
-
-  // 1. Explicit manual selection wins, unchanged.
-  if (explicit !== null && explicit.modelId != null && explicit.modelId !== '') {
-    if (availableModelIds.includes(explicit.modelId)) {
-      const runtime = explicit.runtime
-        ?? PROVIDER_RUNTIME[providerForModel(explicit.modelId) ?? '']
-        ?? 'codex';
-      return {
-        modelId: explicit.modelId,
-        runtime,
-        source: 'explicit',
-        runtimeModelRef: explicit.runtimeModelRef ?? null,
-      };
-    }
+  const { explicit, recommendation, defaultModelId, availableModelIds, classification = null } = input;
+  const availability = recommendation === null
+    ? availableModelIds.map((modelId): ModelAvailability => ({ modelId, state: 'available' }))
+    : [...new Set([recommendation.primaryModel, ...recommendation.fallbackModels])]
+      .map((modelId): ModelAvailability => ({
+        modelId,
+        state: availableModelIds.includes(modelId) ? 'available' : 'unavailable',
+      }));
+  if (explicit?.modelId && !availableModelIds.includes(explicit.modelId)) {
+    const label = catalogModel(explicit.modelId)?.displayName ?? explicit.modelId;
+    throw new Error(`Manual model selection unavailable: ${label}.`);
   }
-
-  // 2. Router recommendation, when routable and available.
-  if (recommendation !== null && availableModelIds.includes(recommendation.primaryModel)) {
-    return {
-      modelId: recommendation.primaryModel,
-      runtime: recommendation.primaryRuntime,
-      source: 'router',
-      runtimeModelRef: null,
-    };
+  if (recommendation !== null || explicit?.modelId) {
+    const selection = selectPreExecutionModel({
+      explicit,
+      recommendation,
+      classification,
+      availability,
+      configuredModelIds: availableModelIds,
+    });
+    if (selection === null || explicit?.modelId) return selection;
+    return selection.modelId === recommendation?.primaryModel
+      ? selection
+      : { ...selection, source: 'fallback' };
   }
-
-  // 3. Catalog default, when available.
   if (availableModelIds.includes(defaultModelId)) {
+    const selection = selectPreExecutionModel({
+      explicit: null,
+      recommendation: null,
+      availability,
+      configuredModelIds: [defaultModelId],
+    });
+    if (selection === null) return null;
     return {
-      modelId: defaultModelId,
-      runtime: PROVIDER_RUNTIME[providerForModel(defaultModelId) ?? ''] ?? 'codex',
+      ...selection,
       source: 'default',
-      runtimeModelRef: null,
+      metadata: { ...selection.metadata, routerPrimary: defaultModelId, candidateModels: [defaultModelId] },
     };
   }
-
-  // 4. Safe fallback: first available model.
-  const fallbackModelId = availableModelIds[0];
-  if (fallbackModelId === undefined) return null;
-  return {
-    modelId: fallbackModelId,
-    runtime: PROVIDER_RUNTIME[providerForModel(fallbackModelId) ?? ''] ?? 'codex',
-    source: 'fallback',
-    runtimeModelRef: null,
-  };
+  return selectPreExecutionModel({
+    explicit: null,
+    recommendation: null,
+    availability,
+    configuredModelIds: availableModelIds,
+  });
 }

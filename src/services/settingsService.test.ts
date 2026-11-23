@@ -115,8 +115,8 @@ describe('settingsService (Phase 2 SQLite persistence)', () => {
     expect(stored).not.toMatch(/secret/i);
   });
 
-  it('defaults the model selection to Gemini and persists an explicit override', async () => {
-    expect(await loadSelectedModelId()).toBe('gemini-3.1-pro-preview');
+  it('defaults the model selection to automatic routing and persists an explicit override', async () => {
+    expect(await loadSelectedModelId()).toBe('auto');
     await saveProfile(makeProfile());
     await saveSelectedModelId('qwen-3.8-max');
     resetSettingsCacheForTests();

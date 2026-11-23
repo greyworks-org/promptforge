@@ -31,6 +31,21 @@ export type RouterComplexity = (typeof ROUTER_COMPLEXITIES)[number];
 export const COST_SENSITIVITIES = ['low', 'medium', 'high'] as const;
 export type CostSensitivity = (typeof COST_SENSITIVITIES)[number];
 
+export const MODEL_AVAILABILITY_STATES = [
+  'available',
+  'unavailable',
+  'quota_exhausted',
+  'provider_unavailable',
+  'unknown',
+] as const;
+export type ModelAvailabilityState = (typeof MODEL_AVAILABILITY_STATES)[number];
+
+export interface ModelAvailability {
+  modelId: string;
+  state: ModelAvailabilityState;
+  reason?: string;
+}
+
 /** Boolean capabilities the router reads off the task description. */
 export interface RouterFlags {
   needsCoding: boolean;
@@ -100,4 +115,18 @@ export interface ResolvedExecutionSelection {
   source: SelectionSource;
   /** Preserved when the explicit level supplied one. */
   runtimeModelRef: string | null;
+  metadata: PreExecutionSelectionMetadata;
+}
+
+export interface PreExecutionSelectionMetadata {
+  routerPrimary: string;
+  candidateModels: string[];
+  availability: Record<string, ModelAvailabilityState>;
+  finalModel: string;
+  primarySkipped: boolean;
+  reason: string;
+}
+
+export interface PreExecutionSelection extends ResolvedExecutionSelection {
+  metadata: PreExecutionSelectionMetadata;
 }

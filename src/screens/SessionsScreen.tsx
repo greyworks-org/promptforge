@@ -13,9 +13,11 @@ import {
   updateSessionInstruction,
   verifyExecutionSession,
   type ExecutionVerificationResult,
+  type ExecutionSessionView,
 } from '../sessions/executionSessionService';
 import { executeSessionViaGateway } from '../gateway/executeSession';
 import type { ExecutionSession, SessionEvent, SessionRuntime } from '../sessions/types';
+import { TaskProgressSummary } from '../components/TaskProgressSummary';
 import { inspectProjectGuidance, type GuidanceEntry } from '../services/projectGuidance';
 import {
   listProjectContextDocuments,
@@ -44,6 +46,7 @@ const runtimes: SessionRuntime[] = ['opencode', 'claude-code', 'codex', 'qwen-co
 
 export function SessionsScreen({ projectId, projectName, onClose }: SessionsScreenProps) {
   const [sessions, setSessions] = useState<ExecutionSession[]>([]);
+  const [selectedView, setSelectedView] = useState<ExecutionSessionView | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [prompt, setPrompt] = useState('');
@@ -113,6 +116,7 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
         setEvents(nextEvents);
         setPrompt(nextPrompt);
         setNewInstruction(nextSession?.userInstruction ?? '');
+        try { setSelectedView(await getExecutionSessionView(projectId, nextId)); } catch { setSelectedView(null); }
         try {
           await publishVscodeSessionView(projectId, nextId);
           setVscodeStatus('available');
@@ -125,6 +129,7 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
         setNewInstruction('');
         setContextDocs([]);
         setOpenCodeModels(null);
+        setSelectedView(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sessions could not be loaded.');
@@ -146,7 +151,10 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
     window.addEventListener('focus', refreshContinuation);
     const timer = window.setInterval(() => {
       void getExecutionSessionView(projectId, selectedId)
-        .then((view) => publishVscodeSessionView(projectId, selectedId, view))
+        .then((view) => {
+          setSelectedView(view);
+          return publishVscodeSessionView(projectId, selectedId, view);
+        })
         .catch(() => {});
     }, 5000);
     return () => {
@@ -179,6 +187,7 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
       setEvents(nextEvents);
       setPrompt(nextPrompt);
       setNewInstruction(nextSession?.userInstruction ?? '');
+      try { setSelectedView(await getExecutionSessionView(projectId, sessionId)); } catch { setSelectedView(null); }
       try {
         await publishVscodeSessionView(projectId, sessionId);
         setVscodeStatus('available');
@@ -371,6 +380,8 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
   const activeModelLabel = selected === null
     ? 'No session selected'
     : formatBindingModelLabel(selected.binding.providerId, selected.binding.modelId, providerProfiles);
+  const summarySession = selectedView?.session ?? selected;
+  const summaryEvents = selectedView?.events ?? events;
 
   return (
     <section className="space-y-5">
@@ -443,6 +454,8 @@ export function SessionsScreen({ projectId, projectName, onClose }: SessionsScre
                 </select>
                 <p className="mt-1 text-[11px] text-zinc-500">Changing the model keeps this session, TaskSpec, context and checkpoint.</p>
               </div>
+
+              {summarySession && <TaskProgressSummary session={summarySession} events={summaryEvents} continuationState={selectedView?.continuationState ?? null} modelLabel={selectedView ? undefined : activeModelLabel} />}
 
               <div className="grid gap-2 border-b border-zinc-200 pb-4">
                 <label htmlFor="new-instruction" className="text-xs font-medium">Next instruction</label>

@@ -6,26 +6,36 @@ export const MODEL_CATALOG = [
     displayName: 'Gemini 3.1 Pro Preview',
     providerId: 'google',
     role: 'primary high-capability',
+    costTier: 'high',
+    qualityRank: 4,
   },
   {
     id: 'luna-5.6-high',
     displayName: 'Luna 5.6 High',
     providerId: 'openai',
     role: 'primary high-reasoning',
+    costTier: 'high',
+    qualityRank: 4,
   },
   {
     id: 'qwen-3.8-max',
     displayName: 'Qwen 3.8 Max',
     providerId: 'qwen',
     role: 'alternative high-capability',
+    costTier: 'medium',
+    qualityRank: 3,
   },
   {
     id: 'deepseek-v4-flash',
     displayName: 'DeepSeek V4 Flash',
     providerId: 'deepseek',
     role: 'fast/light tasks',
+    costTier: 'low',
+    qualityRank: 2,
   },
 ] as const;
+
+export type ModelCostTier = (typeof MODEL_CATALOG)[number]['costTier'];
 
 export type CatalogModel = (typeof MODEL_CATALOG)[number];
 export const DEFAULT_MODEL_ID = MODEL_CATALOG[0].id;

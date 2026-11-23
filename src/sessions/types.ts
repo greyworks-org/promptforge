@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { taskStateSchema, createTaskState } from './taskState';
+
+export { taskStateSchema } from './taskState';
+export type { TaskState } from './taskState';
 
 export const runtimeSchema = z.enum(['claude-code', 'qwen-code', 'codex', 'opencode']);
 export type SessionRuntime = z.infer<typeof runtimeSchema>;
@@ -45,6 +49,8 @@ export const canonicalSessionStateSchema = z.object({
   relevantFiles: z.array(z.string()),
   lastAction: z.string().nullable(),
   lastValidation: z.string().nullable(),
+  /** Optional keeps sessions written before Phase 5 readable. */
+  taskState: taskStateSchema.optional(),
 }).strict();
 export type CanonicalSessionState = z.infer<typeof canonicalSessionStateSchema>;
 
@@ -60,6 +66,7 @@ export const sessionEventKindSchema = z.enum([
   'completed',
   'runtime_launch',
   'runtime_failure',
+  'runtime_fallback',
 ]);
 export type SessionEventKind = z.infer<typeof sessionEventKindSchema>;
 
@@ -104,6 +111,7 @@ export function emptySessionState(): CanonicalSessionState {
     relevantFiles: [],
     lastAction: null,
     lastValidation: null,
+    taskState: createTaskState(),
   };
 }
 

@@ -6,6 +6,7 @@ import type { ExecutionSession, SessionEvent, SessionRuntime, RuntimeBinding } f
 import { reconcileRepositoryTask } from '../intelligence/taskReconciliation';
 import { filterHandoffPaths } from './metadata';
 import { deriveWipAlignment, type WipAlignment, type WipMode } from './wipReconciliation';
+import { createTaskState, updateTaskState, type TaskState } from '../sessions/taskState';
 
 export type ContinuationStatus =
   | 'active'
@@ -22,6 +23,8 @@ export interface ExecutionIdentity {
 }
 
 export interface ContinuationState {
+  /** Bounded, provider-neutral state used as the default resume payload. */
+  taskState: TaskState;
   currentHead: string | null;
   branch: string | null;
   clean: boolean;
@@ -275,7 +278,26 @@ export function deriveContinuationState(input: DeriveContinuationStateInput): Co
     ...(adoptingWip ? ['Finish or explicitly park the live work-in-progress before resuming archived TaskSpec work.'] : []),
   ]);
 
+  const taskState = updateTaskState(
+    session?.state.taskState ?? createTaskState({
+      currentGoal: task?.objective ?? session?.state.objective ?? '',
+      decisionsMade: session?.state.decisions ?? [],
+      filesChanged: session?.state.relevantFiles ?? [],
+      currentBlocker: session?.state.blockers[0] ?? null,
+      nextStep: session?.state.lastAction ?? '',
+    }),
+    {
+      currentGoal: task?.objective ?? session?.state.objective ?? '',
+      decisionsMade: decisions,
+      filesChanged: files,
+      currentBlocker: blockers[0] ?? null,
+      nextStep: nextAction,
+      verificationEvidence: verificationEvidence.map((evidence) => ({ fact: 'Execution verification', evidence })),
+    },
+  );
+
   return {
+    taskState,
     currentHead: git.head?.hash ?? null,
     branch: git.branch,
     clean: files.length === 0,

@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import type { ProviderProfile } from '../schemas/providerProfile';
 import { catalogModel } from '../models/catalog';
-import { availableCatalogModelIds, recommendExecutionPlan } from '../router/route';
-import type { RouterFlags } from '../router/types';
+import { availableCatalogModelIds, recommendAndSelectExecutionPlan } from '../router/route';
+import type { ExplicitSelection, RouterFlags } from '../router/types';
 
 /**
  * Execution-plan preview (Phase 1 intent routing).
@@ -39,18 +39,20 @@ export interface ExecutionPlanPreviewProps {
   rawRequest: string;
   /** Configured provider profiles used to determine available models. */
   profiles: ProviderProfile[];
+  /** Current explicit model/runtime choices, when the user supplied them. */
+  explicitSelection?: ExplicitSelection | null;
 }
 
-export function ExecutionPlanPreview({ rawRequest, profiles }: ExecutionPlanPreviewProps) {
+export function ExecutionPlanPreview({ rawRequest, profiles, explicitSelection = null }: ExecutionPlanPreviewProps) {
   const plan = useMemo(() => {
     if (rawRequest.trim().length < 6) return null;
     const available = availableCatalogModelIds(profiles);
-    return { available, ...recommendExecutionPlan(rawRequest, available) };
-  }, [rawRequest, profiles]);
+    return { available, ...recommendAndSelectExecutionPlan(rawRequest, available, explicitSelection) };
+  }, [rawRequest, profiles, explicitSelection]);
 
   if (plan === null) return null;
 
-  const { classification, recommendation } = plan;
+  const { classification, recommendation, selection } = plan;
   const chips = flagChips(classification.flags);
 
   return (
@@ -80,8 +82,8 @@ export function ExecutionPlanPreview({ rawRequest, profiles }: ExecutionPlanPrev
             <div>
               <dt className="text-zinc-400">Primary</dt>
               <dd className="font-medium">
-                {modelLabel(recommendation.primaryModel)}
-                <span className="ml-1 text-zinc-400">· {RUNTIME_LABELS[recommendation.primaryRuntime] ?? recommendation.primaryRuntime}</span>
+                {modelLabel(selection?.modelId ?? recommendation.primaryModel)}
+                <span className="ml-1 text-zinc-400">· {RUNTIME_LABELS[selection?.runtime ?? recommendation.primaryRuntime] ?? selection?.runtime ?? recommendation.primaryRuntime}</span>
               </dd>
             </div>
             <div>
@@ -101,9 +103,9 @@ export function ExecutionPlanPreview({ rawRequest, profiles }: ExecutionPlanPrev
           </dl>
 
           {/* Rationale */}
-          <p className="mt-2 text-zinc-500">{recommendation.rationale}</p>
+          <p className="mt-2 text-zinc-500">{selection?.metadata.reason ?? recommendation.rationale}</p>
           <p className="mt-1 text-[11px] text-zinc-400">
-            Recommendation only — your manual model/runtime selection still takes precedence.
+            Automatic selection is used unless a manual model/runtime choice overrides it.
           </p>
         </>
       )}

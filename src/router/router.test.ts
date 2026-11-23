@@ -3,6 +3,7 @@ import { classifyTask } from './classify';
 import {
   availableCatalogModelIds,
   recommendExecutionPlan,
+  recommendAndSelectExecutionPlan,
   resolveExecutionSelection,
   resolveRecommendedProfile,
   routeTask,
@@ -292,5 +293,37 @@ describe('profile resolution (calibration)', () => {
     const recommendation = routeTask(classification, ALL_MODEL_IDS)!;
     expect(recommendation.profile).toBe('gpt-5.6-sol-high-codex');
     expect(validateProfileCompatibility('gpt-5.6-sol', 'codex', recommendation.profile!).ok).toBe(true);
+  });
+});
+
+describe('router to compiler/session selection wiring', () => {
+  it('uses the same automatic coding selection that the preview renders', () => {
+    const preview = recommendAndSelectExecutionPlan('Fix the login bug and add tests', ALL_MODEL_IDS);
+    expect(preview.selection).toMatchObject({ modelId: 'luna-5.6-high', runtime: 'codex', source: 'router' });
+  });
+
+  it('routes multimodal work to Gemini and cost-sensitive coding to Qwen', () => {
+    expect(recommendAndSelectExecutionPlan('Analyze this screenshot and summarize the UI', ALL_MODEL_IDS).selection)
+      .toMatchObject({ modelId: 'gemini-3.1-pro-preview', runtime: 'opencode' });
+    expect(recommendAndSelectExecutionPlan('Fix the login bug, keep costs down', ALL_MODEL_IDS).selection)
+      .toMatchObject({ modelId: 'qwen-3.8-max', runtime: 'qwen-code' });
+  });
+
+  it('keeps explicit model and runtime overrides authoritative', () => {
+    const selection = recommendAndSelectExecutionPlan(
+      'Fix the login bug and add tests',
+      ALL_MODEL_IDS,
+      { modelId: 'gemini-3.1-pro-preview', runtime: 'opencode' },
+    ).selection;
+    expect(selection).toMatchObject({ modelId: 'gemini-3.1-pro-preview', runtime: 'opencode', source: 'explicit' });
+  });
+
+  it('keeps a manual runtime override while routing the model automatically', () => {
+    const selection = recommendAndSelectExecutionPlan(
+      'Fix the login bug and add tests',
+      ALL_MODEL_IDS,
+      { modelId: null, runtime: 'qwen-code' },
+    ).selection;
+    expect(selection).toMatchObject({ modelId: 'luna-5.6-high', runtime: 'qwen-code', source: 'explicit' });
   });
 });
