@@ -20,7 +20,7 @@ import {
 } from './errors';
 import { effectiveOmniRouteBaseUrl, loadGatewaySettings } from './gatewaySettings';
 import { OmniRouteGateway } from './omniRouteGateway';
-import type { GatewayChatMessage } from './providerGateway';
+import type { GatewayChatMessage, ProviderRoute, ProviderRouteAttempt } from './providerGateway';
 import { resolveGatewaySelection } from './selectExecution';
 
 /**
@@ -53,6 +53,8 @@ export interface GatewayExecutionAttempt {
   executionModelRef: string | null;
   failureCode: GatewayErrorCode | null;
   succeeded: boolean;
+  providerRoute?: ProviderRoute | null;
+  providerAttempts?: ProviderRouteAttempt[];
 }
 
 export interface SessionGatewayExecutionResult {
@@ -75,6 +77,8 @@ export interface SessionGatewayExecutionResult {
   fallbackSummary: string | null;
   attempts: GatewayExecutionAttempt[];
   response: string | null;
+  providerRoute: ProviderRoute | null;
+  providerAttempts: ProviderRouteAttempt[];
 }
 
 function buildMessages(continuationPrompt: string | null): GatewayChatMessage[] | undefined {
@@ -175,6 +179,8 @@ export async function executeSessionViaGateway(
     executionModelRef: string | null,
     failure: GatewayError,
     fallbackAttempt: boolean,
+    providerAttempts: ProviderRouteAttempt[] = failure.providerAttempts,
+    providerRoute: ProviderRoute | null = failure.providerRoute,
   ): Promise<void> => {
     const metadata: Record<string, string> = {
       ...routingMetadata(),
@@ -191,6 +197,11 @@ export async function executeSessionViaGateway(
       executionModelRef: executionModelRef ?? '',
       gatewayFallback: '',
       failureCode: failure.code,
+      semanticModel: modelId ?? '',
+      omnirouteExecutionRef: executionModelRef ?? '',
+      providerRoute: JSON.stringify(providerRoute),
+      providerRetryAttempts: JSON.stringify(providerAttempts),
+      providerRetryCount: String(providerAttempts.filter((attempt) => !attempt.succeeded).length),
     };
     const remaining = fallbackModelIds.length > attempts.length - 1;
     const content = `${modelLabel(modelId, executionModelRef)} failed (${failure.code}).${remaining && isFallbackEligibleCode(failure.code) ? ' An approved fallback remains.' : ''}`;
@@ -241,7 +252,14 @@ export async function executeSessionViaGateway(
 
   const submit = async (
     target: ReturnType<typeof resolveGatewaySelection>,
-  ): Promise<{ session: ExecutionSession | null; executionModelRef: string | null; response: string | null; failure: GatewayError | null }> => {
+  ): Promise<{
+    session: ExecutionSession | null;
+    executionModelRef: string | null;
+    response: string | null;
+    failure: GatewayError | null;
+    providerRoute: ProviderRoute | null;
+    providerAttempts: ProviderRouteAttempt[];
+  }> => {
     const modelId = target?.modelId ?? null;
     const expectedRef = manualOverride
       ? bindingRef
@@ -267,19 +285,31 @@ export async function executeSessionViaGateway(
           executionModelRef: result.gatewayModelRef ?? expectedRef,
           response: result.content ?? null,
           failure: null,
+          providerRoute: result.providerRoute ?? null,
+          providerAttempts: result.providerAttempts ?? [],
         };
       }
       const { session, response } = await launchExecutionSessionThroughOpenCode(
-        input.projectId, input.sessionId, input.mode, input.continuationPrompt ?? null, input.captureResponse ?? false,
+        input.projectId, input.sessionId, input.mode, input.continuationPrompt ?? null, input.captureResponse ?? false, false,
       );
       return {
         session,
         executionModelRef: session.binding?.modelRef ?? expectedRef,
         response,
         failure: null,
+        providerRoute: null,
+        providerAttempts: [],
       };
     } catch (err) {
-      return { session: null, executionModelRef: expectedRef, response: null, failure: gatewayErrorFromExecutionFailure(err) };
+      const failure = gatewayErrorFromExecutionFailure(err);
+      return {
+        session: null,
+        executionModelRef: expectedRef,
+        response: null,
+        failure,
+        providerRoute: failure.providerRoute,
+        providerAttempts: failure.providerAttempts,
+      };
     }
   };
 
@@ -288,6 +318,8 @@ export async function executeSessionViaGateway(
     executionModelRef: string | null,
     session: ExecutionSession | null,
     response: string | null,
+    providerRoute: ProviderRoute | null,
+    providerAttempts: ProviderRouteAttempt[],
   ): Promise<SessionGatewayExecutionResult> => {
     if (input.captureResponse && (response === null || response.trim() === '')) {
       const failure = new GatewayError('REQUEST_FAILED', 'Gateway returned no usable response for the live smoke.');
@@ -317,7 +349,31 @@ export async function executeSessionViaGateway(
       executionModelRef: executionModelRef ?? '',
       gatewayFallback: gatewayFallback ?? '',
       failureCode: '',
+      semanticModel: modelId ?? '',
+      omnirouteExecutionRef: executionModelRef ?? '',
+      providerRoute: JSON.stringify(providerRoute),
+      providerRetryAttempts: JSON.stringify(providerAttempts),
+      providerRetryCount: String(providerAttempts.filter((attempt) => !attempt.succeeded).length),
     };
+    if (fallbackUsed && firstFailure !== undefined && primaryModel !== null && modelId !== null && modelId !== primaryModel) {
+      await appendSessionEvent(
+        input.projectId,
+        input.sessionId,
+        'runtime_fallback',
+        fallbackSummary ?? `Fallback used: ${modelLabel(primaryModel, selectedRef)} → ${modelLabel(modelId, executionModelRef)}.`,
+        null,
+        {
+          primary_model: primaryModel,
+          fallback_model: modelId,
+          failure_code: firstFailure.failureCode ?? 'REQUEST_FAILED',
+          failure_reason: firstFailure.failureCode ? failureLabel(firstFailure.failureCode) : 'runtime failure',
+          gateway,
+          execution_ref: executionModelRef ?? '',
+          final_model: modelId,
+          final_model_ref: executionModelRef ?? '',
+        },
+      );
+    }
     await appendSessionEvent(
       input.projectId,
       input.sessionId,
@@ -350,6 +406,8 @@ export async function executeSessionViaGateway(
       fallbackSummary,
       attempts: [...attempts],
       response,
+      providerRoute,
+      providerAttempts,
     };
   };
 
@@ -375,6 +433,11 @@ export async function executeSessionViaGateway(
       executionModelRef: attempts.at(-1)?.executionModelRef ?? '',
       gatewayFallback: gatewayFallback ?? '',
       failureCode: failure.code,
+      semanticModel: primaryModel ?? '',
+      omnirouteExecutionRef: attempts.at(-1)?.executionModelRef ?? '',
+      providerRoute: JSON.stringify(attempts.at(-1)?.providerRoute ?? null),
+      providerRetryAttempts: JSON.stringify(attempts.flatMap((attempt) => attempt.providerAttempts ?? [])),
+      providerRetryCount: String(attempts.reduce((count, attempt) => count + (attempt.providerAttempts?.filter((providerAttempt) => !providerAttempt.succeeded).length ?? 0), 0)),
     });
     throw new GatewayError(failure.code, summary);
   };
@@ -402,11 +465,11 @@ export async function executeSessionViaGateway(
       }
       const result = await submit(null);
       if (result.failure === null) {
-        attempts.push({ modelId: null, gateway, executionModelRef: result.executionModelRef, failureCode: null, succeeded: true });
-        return recordSuccess(null, result.executionModelRef, result.session, result.response);
+        attempts.push({ modelId: null, gateway, executionModelRef: result.executionModelRef, failureCode: null, succeeded: true, providerRoute: result.providerRoute, providerAttempts: result.providerAttempts });
+        return recordSuccess(null, result.executionModelRef, result.session, result.response, result.providerRoute, result.providerAttempts);
       }
-      attempts.push({ modelId: null, gateway, executionModelRef: result.executionModelRef, failureCode: result.failure.code, succeeded: false });
-      await recordAttemptFailure(gateway, null, result.executionModelRef, result.failure, false);
+      attempts.push({ modelId: null, gateway, executionModelRef: result.executionModelRef, failureCode: result.failure.code, succeeded: false, providerRoute: result.providerRoute, providerAttempts: result.providerAttempts });
+      await recordAttemptFailure(gateway, null, result.executionModelRef, result.failure, false, result.providerAttempts, result.providerRoute);
       return fail(result.failure);
     }
     if (isFallbackAttempt) {
@@ -422,11 +485,11 @@ export async function executeSessionViaGateway(
     }
     const result = await submit(target);
     if (result.failure === null) {
-      attempts.push({ modelId: target.modelId, gateway, executionModelRef: result.executionModelRef, failureCode: null, succeeded: true });
-      return recordSuccess(target.modelId, result.executionModelRef, result.session, result.response);
+      attempts.push({ modelId: target.modelId, gateway, executionModelRef: result.executionModelRef, failureCode: null, succeeded: true, providerRoute: result.providerRoute, providerAttempts: result.providerAttempts });
+      return recordSuccess(target.modelId, result.executionModelRef, result.session, result.response, result.providerRoute, result.providerAttempts);
     }
-    attempts.push({ modelId: target.modelId, gateway, executionModelRef: result.executionModelRef, failureCode: result.failure.code, succeeded: false });
-    await recordAttemptFailure(gateway, target.modelId, result.executionModelRef, result.failure, isFallbackAttempt);
+    attempts.push({ modelId: target.modelId, gateway, executionModelRef: result.executionModelRef, failureCode: result.failure.code, succeeded: false, providerRoute: result.providerRoute, providerAttempts: result.providerAttempts });
+    await recordAttemptFailure(gateway, target.modelId, result.executionModelRef, result.failure, isFallbackAttempt, result.providerAttempts, result.providerRoute);
     if (!isFallbackEligibleCode(result.failure.code) || index >= targets.length - 1) {
       return fail(result.failure);
     }

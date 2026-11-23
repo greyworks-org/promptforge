@@ -15,10 +15,30 @@
 
 ## Progress
 
-- **Current phase:** Phase 3 approved model fallback execution — the Task Router is connected to real execution with ordered, bounded fallback attempts. `executeSessionViaGateway` classifies the session's user instruction with the SAME routing logic the ExecutionPlanPreview shows, applies the selection precedence (explicit manual > router recommendation > default > safe fallback), tries the primary once, then only router-approved fallback models after quota/model/provider/gateway availability failures. Each attempt records model, gateway, execution ref and normalized failure; terminal metadata records the primary, candidates, final model and whether fallback occurred. OmniRoute availability still prefers the non-generative `/v1/models` catalog over a generation probe. Direct remains the default; `model:auto` is never used; PromptForge keeps semantic model selection.
-- **Last validated task:** OmniRoute end-to-end verification (2026-08-25) — an explicit diagnostic execution override sent `oc/nemotron-3-ultra-free` through the live OmniRoute gateway and received HTTP 200 with response `OK`. This confirms a real upstream path without adding a semantic model mapping. `luna-5.6-high` remains Luna/Codex; Nemotron is not a Luna substitute. Prior: Live routing integration (Phase 2.2), Live OmniRoute gateway (Phase 2.1), Provider Gateway seam (Phase 2), router calibration, Task Router + preview.
-- **Current task:** approved fallback execution is implemented and verified. OmniRoute end-to-end remains verified through an explicit Nemotron diagnostic override, with no Luna/Codex → Nemotron semantic mapping.
-- **Next task:** preserve semantic model identity in future gateway mappings and keep provider credentials/runtime availability current.
+- **Current phase:** Phases 1–9 COMPLETE. PromptForge owns semantic routing; OmniRoute owns provider/account execution intelligence.
+- **Last validated task:** repository finalization (2026-08-26) — `pnpm test` 768/768, `pnpm typecheck`, and `git diff --check` pass.
+- **Current task:** operationally ready. Direct provider production path VERIFIED; OmniRoute adapter/provider intelligence IMPLEMENTED + TESTED.
+- **Next task:** user credential setup for an authenticated OmniRoute smoke only. No remaining product-code blocker.
+
+## Final architecture
+
+`Task → Classifier → Deterministic Router → Availability / Cost / History → Approved Model Selection → Gateway → Provider/Account Route → Execution → Approved Fallback → Task-State Memory → Verification → Progress UI → Performance History`
+
+PromptForge chooses the semantic model. OmniRoute chooses how to reach that model. OmniRoute never substitutes an arbitrary semantic model; provider retry stays separate from PromptForge semantic fallback.
+
+## Operational setup
+
+To enable live OmniRoute execution:
+
+1. Obtain an OmniRoute API token from the configured OmniRoute account/dashboard.
+2. Open PromptForge Settings.
+3. Open Provider gateway.
+4. Paste the token into the OmniRoute token field.
+5. Select OmniRoute or Auto.
+6. Save gateway settings.
+7. Run `pnpm tauri:live-smoke` for smoke verification.
+
+The token is stored through the existing OS Keychain flow. No secret belongs in source files or SQLite.
 
 ## Decisions (confirmed)
 
@@ -39,6 +59,8 @@
 - OpenCode shared visual capability: project `opencode.json` registers the upstream local-only Qwen-MM Core MCP server through native OpenCode configuration, and `.opencode/skills/qwen-mm-plugins-core/SKILL.md` makes the capability discoverable without forced visual context. PromptForge does not transport image bytes, store a Qwen key, add a provider adapter, or couple compiler/session state to Qwen-MM.
 - OpenCode model orchestration: `opencode_models` invokes OpenCode's native catalog command and returns only a validated provider/model read model. If catalog access fails, only the configured model reference is read and marked configured-but-not-enumerated; session state stores the opaque model binding, never provider credentials.
 - OpenCode cwd binding: `ExecutionSession.runtime_cwd` persists the registered canonical project root. Start/resume validates the session binding against the project registry and read-only Git inspection, then passes the exact path through the Rust launch boundary; mismatches block execution.
+- Historical performance routing: completed and failed terminal sessions append compact `performance_outcome` events to the existing project-scoped `session_events` table. The router reads at most 50 recent sessions within 90 days, requires 5 matching task-type samples per model, and scores verified success, recency-weighted success, failure, and fallback rates. Availability, cost sensitivity, high-complexity quality-first behavior, and manual overrides remain higher precedence; history cannot add candidates.
+- OmniRoute provider intelligence: PromptForge sends an explicit approved semantic model reference. When OmniRoute exposes compatible provider/account routes, the gateway skips known unavailable routes and retries the same semantic model at most three times for quota, provider, gateway, or temporary upstream failures. Auth failures and semantic/model errors do not trigger provider retry. Provider route and attempt metadata remain separate from PromptForge semantic fallback metadata.
 - Multi-model v1: `src/models/catalog.ts` is the provider-neutral three-choice display catalog. Provider API model IDs/base URLs and explicit OpenCode `runtimeModelRef` values remain in non-secret provider profiles; compiler selection and session switching never infer or substitute a provider model.
 - OmniRoute semantic identity: gateway execution refs remain explicit provider/model references. A diagnostic Nemotron ref is never persisted as a Luna/Codex semantic mapping; PromptForge's selected semantic model remains authoritative.
 - Approved fallback execution: only `recommendExecutionPlan(...).fallbackModels` may be attempted, in order and at most once per execution. Fallback is limited to normalized `GATEWAY_UNAVAILABLE`, `MODEL_UNAVAILABLE`, `QUOTA_EXHAUSTED` and `PROVIDER_UNAVAILABLE` failures. Explicit manual model/runtime bindings disable semantic fallback. Fallback success and all-attempt failure are visible in session metadata and compact Sessions feedback.
@@ -76,6 +98,7 @@
 - Phase 2 startup blocker (resolved 2026-08-06): tauri-plugin-sql's `sql:default` set grants only close/load/select — every migration `execute` was ACL-rejected at runtime, leaving an empty DB and "The project library could not be opened." Fix: explicit `sql:allow-execute` in `src-tauri/capabilities/default.json`; regression test in `tests/capabilities/sqlCapability.test.ts` guards the effective permission set. Unit tests could not catch this (better-sqlite3 bypasses the Tauri ACL); live app verification is the authoritative check for DB init.
 - Phase 3 runtime smoke complete. Remaining environment-dependent checks deferred to pre-release verification (not implementation blockers): native folder picker + wizard UI flow (requires macOS GUI), provider API draft quality (requires configured key). Both are covered at unit level (mock provider, IPC mocks, component tests).
 - Phase 6 additions: Zod schemas for compiler-output and taskspec (1.1.0, strict, identical behavior to JSON Schema fixtures). Compiler pipeline: system prompt + embedded schema, JSON extraction/normalization (strip fences/prose, remove 3 client-owned keys, default requirements), enrichment (task_id/project_id/schema_version/token estimate), deep-mode critic. Bounded repair (≤1 call), blocking-question rounds (≤2). CompilerScreen with type/depth/target selectors + BlockingQuestionsDialog. 29 new tests: parse 9, enrich 5, compilerOutput fixture 8, taskspec fixture 7.
+- Phase 4-7 reconciliation additions: deterministic pre-execution model selection uses only router-approved candidates, normalized availability states, relative cost tiers and quality ranks; compact task state persists in existing session state JSON; SessionsScreen renders progress, verification, model, gateway and fallback metadata; CompilerScreen persists the same automatic/manual selection into the session. Main `src/gateway/providerGateway.ts`, `gateway.test.ts`, `executeSession.test.ts` and preserved `runtimeResponse.test.ts` remain canonical. Runtime fallback events now persist primary, fallback, failure, gateway, execution reference and final model metadata. No live smoke was run in this reconciliation.
 - Phase 5 additions: 12 secret-pattern classes (AWS, Stripe, Supabase, JWT, Bearer, DB strings, OAuth, API keys, OpenAI, private keys) in `src/redaction/patterns.ts`. Multi-line private key block redaction. Redaction engine (`src/redaction/redact.ts`) producing `[REDACTED:<class>]` markers + reports that never contain secrets. Entropy flagging for high-entropy strings matching no pattern. Payload assembly (`src/services/payloadAssembly.ts`) — single entry point for all outbound content, blocklist + redaction built-in, no bypass path. ContextSentView component (`src/components/ContextSentView.tsx`) with token/redaction/blocked stats, redaction details, entropy warnings, payload text preview, Cancel/Send. 62 new tests: redact 29, payloadAssembly 12, ContextSentView 11, corpus 10 (7 secret files + 3 clean-content). Secret fixture corpus in `tests/fixtures/secrets/`.
 - Phase 4 additions: migration `0002_fts.sql` (FTS5 virtual table for context_docs, gracefully degraded). Context-docs repository (`src/db/repos/contextDocs.ts`) with project-scoped CRUD + FTS5/LIKE search. Token budget service (`src/services/tokenBudget.ts`) with character-based estimator (≈ chars/4), mode budget ranges (quick 300–700, standard 800–2000, deep 2000–5000), greedy fit-to-budget. Deterministic context selector (`src/services/contextSelector.ts`) mapping 12 task types to suggested docs (CURRENT_STATE.md baseline). Provider-based summarizer (`src/services/summarizer.ts`) cached by content hash — unchanged files never re-summarized. Registry sync (`src/services/contextService.ts`) scanning `.promptforge/context/` with SHA-256 hashing via Web Crypto API. Context search (`src/services/contextSearch.ts`) with FTS5→LIKE fallback and cached availability probe. 32 new tests: tokenBudget 11, contextSelector 9, contextDocs repo 12.
 - 2026-08-07 · Design tool contract finalized — action policy: `autoRun` (known non-chargeable reads) / `approvalGated` (known non-chargeable mutations, user approval required) / `alwaysBlock` (AI, credit, destructive — user approval cannot override) / unclassified→block. Allowlist: mutable `approvedFileKeys` with append-only `design_tool_allowlist_audit` for revocation/add history. User approval may only apply to `approvalGated` ops; cost boundary is not waivable.
@@ -96,7 +119,8 @@
 - src/services/vscodeIntegration.ts · src-tauri/src/commands/vscode.rs · vscode-extension/{package.json,src/*}
 - src/compiler/{pipeline,systemPrompt,parse,enrich,critic,qualityProfile}.ts · src/compiler/executionContract.test.ts
 - src/router/{types,classify,route}.ts · src/router/router.test.ts · src/components/{ExecutionPlanPreview.tsx,ExecutionPlanPreview.test.tsx} · src/models/catalog.ts · src/profiles/registry.ts · src/screens/CompilerScreen.tsx
-- src/gateway/{providerGateway,directGateway,selectExecution,omniRouteGateway,errors,gatewaySettings,executeSession}.ts · src/gateway/{gateway.test.ts,executeSession.test.ts} · src/components/GatewaySettingsSection.tsx · src/services/runtimeService.ts · src/services/opencodeModels.ts · src/sessions/executionSessionService.ts · src/screens/{SessionsScreen,SettingsScreen}.tsx · src-tauri/src/{provider.rs,commands/provider.rs}
+- src/router/performance.ts · src/router/performance.test.ts · src/services/performanceHistory.ts · src/sessions/{types,executionSessionService}.ts
+- src/gateway/{providerGateway,directGateway,selectExecution,omniRouteGateway,errors,gatewaySettings,executeSession}.ts · src/gateway/{gateway.test.ts,executeSession.test.ts,executeSession.providerRetry.test.ts} · src/components/{GatewaySettingsSection,TaskProgressSummary}.tsx · src/services/runtimeService.ts · src/services/opencodeModels.ts · src/sessions/executionSessionService.ts · src/screens/{SessionsScreen,SettingsScreen}.tsx · src-tauri/src/{provider.rs,commands/provider.rs}
 - src/renderers/{shared,renderClaudeCode,renderQwenCode,renderCodex}.ts · src/handoff/{renderClaudeCode,renderQwenCode,renderCodex}.ts
 - src/redaction/blocklist.ts · src/templates/{instructions,contextDocs}.ts
 - src/db/{runner,migrate,appDb,pluginSqlRunner,betterSqliteRunner}.ts · src/db/migrations/{0001_init.sql,0002_fts.sql} · src/db/repos/{projects,settingsRepo,contextDocs}.ts
@@ -104,6 +128,9 @@
 - tools/mock-provider/server.mjs · docs/* (incl. `docs/DESIGN_TOOL.md`) · schemas/* · tests colocated (`src/**/*.test.ts*`, `tests/isolation/`, Rust `#[cfg(test)]`)
 
 ## Last tests & results
+
+- 2026-08-26 · Phase 9 OmniRoute provider intelligence: bounded same-semantic-model provider/account retry, quota/provider/gateway normalization, auth/no-retry, semantic-boundary rejection, session metadata and compact provider-route UI coverage added. `pnpm test` 768/768 ✓; `pnpm typecheck` ✓; `git diff --check` ✓.
+- 2026-08-26 · Phase 8 historical performance routing: 759/759 TypeScript tests ✓; `pnpm typecheck` ✓; `git diff --check` ✓. Covers bounded outcome metadata, minimum sample threshold, verified-success promotion, failed-history demotion, task-type isolation, 90-day recency, manual override, availability, cost sensitivity, high-complexity quality-first behavior, approved-candidate boundaries, and compiler/preview selection consistency.
 
 - 2026-08-25 · OmniRoute end-to-end verification: explicit `oc/nemotron-3-ultra-free` smoke execution reached the upstream provider through OmniRoute and returned HTTP 200 with `OK`. No semantic `luna-5.6-high` → Nemotron mapping was persisted; Gemini, Qwen, Direct, and PromptForge routing ownership unchanged.
 - 2026-08-25 · Live routing integration (Phase 2.2): executeSession 8/8 ✓ (`src/gateway/executeSession.test.ts`); gateway 24/24 ✓ (`src/gateway/gateway.test.ts`); full TypeScript 683/683 ✓ (70 files); `pnpm typecheck` ✓. Covered: router recommendation reaches real execution (coding → Luna, applied to the binding and launched); multimodal → Gemini; cost-sensitive coding → Qwen; manual override wins (binding untouched, `switchSessionModel` not called); preview and execution agree (same `recommendExecutionPlan`); Direct still works; safe fallback with no configured models; OmniRoute availability uses the `/v1/models` catalog without a generation request (no `provider_chat` call), falls back to a probe only when no catalog endpoint exists. Live: `/v1/models` lists the mapped refs but no OmniRoute provider account is active → END-TO-END OMNIROUTE BLOCKED BY NO ACTIVE PROVIDER. No pre-existing test altered.
@@ -156,8 +183,8 @@
 
 ## Git checkpoint
 
-- **Latest checkpoint:** `docs(state): record WIP task-spec reconciliation capability` (deterministic WIP task-spec reconciliation; adoption-capable Claude/Qwen/Codex continuation prompts).
-- **Uncommitted changes:** Phase 3 approved fallback execution, session reactivation for retries, compact fallback feedback, and this state update. Existing staged, unstaged and untracked work preserved.
+- **Latest checkpoint:** repository finalization after Phase 9.
+- **Uncommitted changes:** Phases 4–9 implementation, regression coverage, dev-only smoke support, and this state update. Existing staged, unstaged and untracked work preserved.
 
 ## Recent history
 

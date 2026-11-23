@@ -197,7 +197,7 @@ describe('development response capture', () => {
 
     expect(result.response).toBe('promptforge-local');
     expect(launchExecutionSessionThroughOpenCode).toHaveBeenCalledWith(
-      'project-1', 'session-1', 'start', 'go', true,
+      'project-1', 'session-1', 'start', 'go', true, false,
     );
     expect(appendSessionEvent).toHaveBeenCalledWith(
       'project-1', 'session-1', 'assistant_note', 'promptforge-local', null,

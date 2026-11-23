@@ -16,6 +16,7 @@ import { ensureExecutionSession } from '../sessions/executionSessionService';
 import type { SessionRuntime } from '../sessions/types';
 import { getMemory } from '../services/memoryService';
 import { getCompilationForProject } from '../services/historyService';
+import { listModelPerformanceHistory } from '../services/performanceHistory';
 import { inspectProjectGuidance } from '../services/projectGuidance';
 import { readTextFile } from '../services/projectFs';
 import { compilerIntelligenceSummary, recommendNextTask } from '../services/projectIntelligenceService';
@@ -59,6 +60,7 @@ export function CompilerScreen({
   const [targetRuntime, setTargetRuntime] = useState<CompilerRuntimeChoice>(AUTO_RUNTIME);
   const [selectedModelId, setSelectedModelId] = useState<string>(AUTO_MODEL_ID);
   const [availableProfiles, setAvailableProfiles] = useState<ProviderProfile[]>([]);
+  const [historicalOutcomes, setHistoricalOutcomes] = useState<Awaited<ReturnType<typeof listModelPerformanceHistory>>>([]);
 
   const [state, setState] = useState<PipelineState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -97,6 +99,18 @@ export function CompilerScreen({
       })
       .catch(() => setContextDocs([]))
       .finally(() => setContextLoading(false));
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!activeProjectId) {
+      setHistoricalOutcomes([]);
+      return;
+    }
+    let cancelled = false;
+    listModelPerformanceHistory(activeProjectId)
+      .then((outcomes) => { if (!cancelled) setHistoricalOutcomes(outcomes); })
+      .catch(() => { if (!cancelled) setHistoricalOutcomes([]); });
+    return () => { cancelled = true; };
   }, [activeProjectId]);
 
   // Reuse bounded project facts and existing rule files when compiling. These
@@ -188,6 +202,7 @@ export function CompilerScreen({
       rawRequest,
       availableCatalogModelIds(availableProfiles),
       explicitSelection,
+      historicalOutcomes,
     );
     const executionSelection = routed.selection;
     if (executionSelection === null) {
@@ -294,7 +309,7 @@ export function CompilerScreen({
     } finally {
       setBusy(false);
     }
-  }, [activeProjectId, rawRequest, taskType, depth, targetRuntime, selectedModelId, availableProfiles, contextDocs, projectMemory, projectGuidance, intelligence, state, answers]);
+  }, [activeProjectId, rawRequest, taskType, depth, targetRuntime, selectedModelId, availableProfiles, historicalOutcomes, contextDocs, projectMemory, projectGuidance, intelligence, state, answers]);
 
   const handleAnswersSubmit = useCallback(
     (newAnswers: string[]) => {
@@ -367,6 +382,7 @@ export function CompilerScreen({
         rawRequest={rawRequest}
         profiles={availableProfiles}
         explicitSelection={explicitSelectionFor(selectedModelId, targetRuntime)}
+        historicalOutcomes={historicalOutcomes}
       />
 
       {/* Selectors */}

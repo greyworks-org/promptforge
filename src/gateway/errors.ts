@@ -6,6 +6,8 @@
  * provider payloads.
  */
 
+import type { ProviderRoute, ProviderRouteAttempt } from './providerGateway';
+
 export const GATEWAY_ERROR_CODES = [
   'GATEWAY_UNAVAILABLE',
   'AUTH_FAILURE',
@@ -25,10 +27,23 @@ export const FALLBACK_ELIGIBLE_CODES: readonly GatewayErrorCode[] = [
   'PROVIDER_UNAVAILABLE',
 ];
 
+/** Provider retry is narrower than PromptForge semantic-model fallback. */
+export const PROVIDER_RETRY_ELIGIBLE_CODES: readonly GatewayErrorCode[] = [
+  'GATEWAY_UNAVAILABLE',
+  'QUOTA_EXHAUSTED',
+  'PROVIDER_UNAVAILABLE',
+];
+
+export function isProviderRetryEligibleCode(code: GatewayErrorCode): boolean {
+  return PROVIDER_RETRY_ELIGIBLE_CODES.includes(code);
+}
+
 export class GatewayError extends Error {
   constructor(
     readonly code: GatewayErrorCode,
     message: string,
+    readonly providerAttempts: ProviderRouteAttempt[] = [],
+    readonly providerRoute: ProviderRoute | null = null,
   ) {
     super(message);
     this.name = 'GatewayError';

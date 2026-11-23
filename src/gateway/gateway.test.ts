@@ -70,6 +70,9 @@ function omniGateway(): OmniRouteGateway {
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    throw new Error('provider route endpoint unavailable');
+  }));
 });
 
 function stubModelCatalog(ids: string[] | null): void {
@@ -82,6 +85,14 @@ function stubModelCatalog(ids: string[] | null): void {
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true,
     json: async () => ({ data: ids.map((id) => ({ id })) }),
+  })));
+}
+
+function stubProviderRoutes(routes: unknown[]): void {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ data: routes }),
   })));
 }
 
@@ -209,6 +220,15 @@ describe('OmniRouteGateway.submit sends the approved model reference', () => {
     expect(result.content).toBe('ok');
   });
 
+  it('extracts output text from an OpenAI-compatible response variant', async () => {
+    vi.mocked(invokeIpc).mockResolvedValue(okChat({ output_text: 'ok' }));
+    const result = await omniGateway().submit(makeRequest({
+      modelId: 'qwen-3.8-max',
+      messages: [{ role: 'user', content: 'go' }],
+    }));
+    expect(result.content).toBe('ok');
+  });
+
   it('preserves the PromptForge-selected model (no arbitrary substitution)', async () => {
     vi.mocked(invokeIpc).mockResolvedValue(okChat());
     await omniGateway().submit(makeRequest({ modelId: 'gemini-3.1-pro-preview', messages: [{ role: 'user', content: 'go' }] }));
@@ -233,6 +253,77 @@ describe('OmniRouteGateway.submit sends the approved model reference', () => {
       messages: [{ role: 'user', content: 'go' }],
     }));
     expect(invokeIpc).toHaveBeenCalledWith('provider_chat', expect.objectContaining({ modelId: 'explicit/custom-ref' }));
+  });
+
+  it('retries another provider route for the same semantic model after quota exhaustion', async () => {
+    stubProviderRoutes([
+      { providerId: 'provider-a', accountId: 'account-a', modelRef: 'route/provider-a', modelId: 'qwen-3.8-max', available: true },
+      { providerId: 'provider-b', accountId: 'account-b', modelRef: 'route/provider-b', modelId: 'qwen-3.8-max', available: true },
+    ]);
+    vi.mocked(invokeIpc)
+      .mockRejectedValueOnce(new Error('HTTP 429 — provider quota exhausted'))
+      .mockResolvedValueOnce(okChat('ok'));
+
+    const result = await omniGateway().submit(makeRequest({
+      modelId: 'qwen-3.8-max', messages: [{ role: 'user', content: 'go' }],
+    }));
+
+    expect(vi.mocked(invokeIpc)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(invokeIpc).mock.calls.map((call) => (call[1] as { modelId: string }).modelId))
+      .toEqual(['route/provider-a', 'route/provider-b']);
+    expect(result.providerRoute).toMatchObject({ semanticModelId: 'qwen-3.8-max', providerId: 'provider-b', accountId: 'account-b' });
+    expect(result.providerAttempts?.map((attempt) => attempt.failureCode)).toEqual(['QUOTA_EXHAUSTED', null]);
+  });
+
+  it('skips a provider route known unavailable and uses the next active route', async () => {
+    stubProviderRoutes([
+      { providerId: 'provider-a', accountId: 'account-a', modelRef: 'route/provider-a', modelId: 'qwen-3.8-max', status: 'unavailable' },
+      { providerId: 'provider-b', accountId: 'account-b', modelRef: 'route/provider-b', modelId: 'qwen-3.8-max', status: 'active' },
+    ]);
+    vi.mocked(invokeIpc).mockResolvedValue(okChat('ok'));
+
+    const result = await omniGateway().submit(makeRequest({ modelId: 'qwen-3.8-max', messages: [{ role: 'user', content: 'go' }] }));
+
+    expect(vi.mocked(invokeIpc)).toHaveBeenCalledTimes(1);
+    expect(result.providerAttempts?.map((attempt) => attempt.failureCode)).toEqual(['PROVIDER_UNAVAILABLE', null]);
+    expect(result.providerRoute?.providerId).toBe('provider-b');
+  });
+
+  it('normalizes auth failure and does not retry a second provider account', async () => {
+    stubProviderRoutes([
+      { providerId: 'provider-a', accountId: 'account-a', modelRef: 'route/provider-a', modelId: 'qwen-3.8-max', available: true },
+      { providerId: 'provider-b', accountId: 'account-b', modelRef: 'route/provider-b', modelId: 'qwen-3.8-max', available: true },
+    ]);
+    vi.mocked(invokeIpc).mockRejectedValue(Object.assign(new Error('HTTP 401 — auth failed'), { class: 'auth' }));
+
+    await expect(omniGateway().submit(makeRequest({ modelId: 'qwen-3.8-max', messages: [{ role: 'user', content: 'go' }] })))
+      .rejects.toMatchObject({ code: 'AUTH_FAILURE' });
+    expect(vi.mocked(invokeIpc)).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries temporary upstream failure, but never exceeds the provider attempt bound', async () => {
+    stubProviderRoutes([
+      { providerId: 'provider-a', modelRef: 'route/a', modelId: 'qwen-3.8-max', available: true },
+      { providerId: 'provider-b', modelRef: 'route/b', modelId: 'qwen-3.8-max', available: true },
+      { providerId: 'provider-c', modelRef: 'route/c', modelId: 'qwen-3.8-max', available: true },
+      { providerId: 'provider-d', modelRef: 'route/d', modelId: 'qwen-3.8-max', available: true },
+    ]);
+    vi.mocked(invokeIpc).mockRejectedValue(new Error('HTTP 503 — upstream temporarily unavailable'));
+
+    await expect(omniGateway().submit(makeRequest({ modelId: 'qwen-3.8-max', messages: [{ role: 'user', content: 'go' }] })))
+      .rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(vi.mocked(invokeIpc)).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects provider data that names a different semantic model', async () => {
+    stubProviderRoutes([
+      { providerId: 'provider-qwen', accountId: 'account-qwen', modelRef: 'route/qwen', modelId: 'qwen-3.8-max', available: true },
+    ]);
+
+    await expect(omniGateway().submit(makeRequest({
+      modelId: 'gemini-3.1-pro-preview', messages: [{ role: 'user', content: 'go' }],
+    }))).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(vi.mocked(invokeIpc)).not.toHaveBeenCalled();
   });
 });
 

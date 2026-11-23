@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { verifyPackageName } from './liveSmoke';
+import { verifySmokeMarker } from './liveSmoke';
 
 describe('development live smoke verification', () => {
-  it('accepts the active package name in a real response', () => {
-    expect(verifyPackageName('The package name is "promptforge-local".', 'promptforge-local').matched).toBe(true);
+  it('accepts the exact smoke marker in a real response', () => {
+    expect(verifySmokeMarker('PROMPTFORGE_SMOKE_OK').matched).toBe(true);
   });
 
-  it('does not accept a package-name substring', () => {
-    expect(verifyPackageName('promptforge-local-copy', 'promptforge-local').matched).toBe(false);
+  it('rejects a response that contains extra text', () => {
+    expect(verifySmokeMarker('PROMPTFORGE_SMOKE_OK extra').matched).toBe(false);
   });
 });

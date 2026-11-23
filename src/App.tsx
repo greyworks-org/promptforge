@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { ProjectsScreen } from './screens/ProjectsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { OnboardingWizard } from './screens/OnboardingWizard';
@@ -25,8 +25,6 @@ function tabClass(active: boolean): string {
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenId>('projects');
-  const [developmentSmokeResult, setDevelopmentSmokeResult] = useState<string | null>(null);
-  const developmentSmokeStarted = useRef(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [handoffProjectName, setHandoffProjectName] = useState('');
   const [compilerPrefill, setCompilerPrefill] = useState('');
@@ -60,26 +58,6 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    if (!import.meta.env.DEV || import.meta.env.VITE_PROMPTFORGE_LIVE_SMOKE !== '1') return;
-    if (developmentSmokeStarted.current) return;
-    developmentSmokeStarted.current = true;
-    document.title = 'PromptForge Local · live smoke starting';
-    void import('./dev/liveSmoke').then(async ({ formatLiveSmokeResult, runDevelopmentLiveSmoke }) => {
-      const result = await runDevelopmentLiveSmoke();
-      const formatted = formatLiveSmokeResult(result);
-      setDevelopmentSmokeResult(formatted);
-      document.title = `PromptForge Local · live smoke ${result.status}`;
-      if (result.status === 'passed') console.info(formatted);
-      else console.warn(formatted);
-    }).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : 'Development live smoke failed to start.';
-      setDevelopmentSmokeResult(`PromptForge development live smoke\nStatus: FAILED\nError: ${message}`);
-      document.title = 'PromptForge Local · live smoke failed';
-      console.warn(message);
-    });
-  }, []);
-
   return (
     <div className="min-h-screen">
       <header className="border-b border-zinc-200 bg-white px-6 py-4">
@@ -103,11 +81,6 @@ export default function App() {
         </div>
       </header>
       <main className="mx-auto max-w-3xl px-6 py-8">
-        {developmentSmokeResult !== null && (
-          <pre className="mb-6 whitespace-pre-wrap rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" data-testid="development-live-smoke">
-            {developmentSmokeResult}
-          </pre>
-        )}
         {screen === 'projects' && (
           <ProjectsScreen
             onStartOnboarding={(projectId) => {

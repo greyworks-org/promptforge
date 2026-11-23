@@ -67,6 +67,7 @@ export const sessionEventKindSchema = z.enum([
   'runtime_launch',
   'runtime_failure',
   'runtime_fallback',
+  'performance_outcome',
 ]);
 export type SessionEventKind = z.infer<typeof sessionEventKindSchema>;
 

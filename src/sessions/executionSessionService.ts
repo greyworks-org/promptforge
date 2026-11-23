@@ -31,10 +31,11 @@ import {
   executeWithApprovedFallback,
   type GatewayFallbackEvent,
   type GatewayFallbackInput,
-} from '../services/providerGateway';
+} from '../gateway/providerGateway';
 import { adapterFor } from './adapters';
-import { extractRuntimeResponse } from '../gateway/runtimeResponse';
+import { extractRuntimeFailure, extractRuntimeResponse } from '../gateway/runtimeResponse';
 import { deriveContinuationState } from '../handoff/continuationState';
+import { deriveHistoricalOutcome, performanceOutcomeMetadata } from '../router/performance';
 import {
   emptySessionState,
   emptyRuntimeBinding,
@@ -122,6 +123,8 @@ function selectionEventMetadata(selection: PreExecutionSelectionMetadata): Recor
     final_model: selection.finalModel,
     primary_skipped: String(selection.primarySkipped),
     reason: selection.reason,
+    history_adjusted: String(selection.historyAdjusted ?? false),
+    history_reason: selection.historyReason ?? '',
   };
 }
 
@@ -518,6 +521,23 @@ export async function finishExecutionSession(
   });
   if (updated === null) throw new Error('Execution session was not found for this project.');
   await appendSessionEvent(projectId, sessionId, status === 'completed' ? 'completed' : status === 'failed' ? 'runtime_failure' : 'checkpoint', `Session ${status}.`, updated.runtime);
+  if (status === 'completed' || status === 'failed') {
+    const events = await sessions.listEvents(projectId, sessionId);
+    if (!events.some((event) => event.kind === 'performance_outcome')) {
+      const outcome = deriveHistoricalOutcome(updated, events, new Date().toISOString());
+      if (outcome !== null) {
+        await sessions.appendEvent({
+          id: id('event'),
+          projectId,
+          sessionId,
+          kind: 'performance_outcome',
+          runtime: updated.runtime,
+          content: 'Historical model performance outcome recorded.',
+          metadata: performanceOutcomeMetadata(outcome),
+        });
+      }
+    }
+  }
   return (await sessions.getById(projectId, sessionId))!;
 }
 
@@ -614,6 +634,7 @@ export async function launchExecutionSessionThroughOpenCode(
   mode: 'start' | 'resume',
   continuationPrompt?: string | null,
   captureResponse = false,
+  finalizeOnFailure = true,
 ): Promise<{ session: ExecutionSession; availability: RuntimeAvailability; response: string | null }> {
   let session = await getExecutionSession(projectId, sessionId);
   if (session === null) throw new Error('Execution session was not found for this project.');
@@ -623,7 +644,7 @@ export async function launchExecutionSessionThroughOpenCode(
   const availability = await detectRuntime('opencode');
   if (!availability.installed) {
     await appendSessionEvent(projectId, sessionId, 'runtime_failure', availability.error ?? 'OpenCode is not installed or could not be detected.', 'opencode');
-    await finishExecutionSession(projectId, sessionId, 'failed');
+    if (finalizeOnFailure) await finishExecutionSession(projectId, sessionId, 'failed');
     throw new Error(availability.error ?? 'OpenCode is not installed.');
   }
   try {
@@ -663,7 +684,10 @@ export async function launchExecutionSessionThroughOpenCode(
         throw new Error(`OpenCode smoke run failed${details ? ` (${details})` : '.'}`);
       }
       response = extractRuntimeResponse(result.stdout);
-      if (response === null) throw new Error('OpenCode smoke run returned no assistant response.');
+      if (response === null) {
+        const runtimeFailure = extractRuntimeFailure(result.stdout);
+        throw new Error(runtimeFailure ?? 'OpenCode smoke run returned no assistant response.');
+      }
       session = await updateSessionBinding(projectId, sessionId, {
         ...session.binding,
         runtimeSessionId: result.runtimeSessionId ?? session.binding.runtimeSessionId,
@@ -706,7 +730,7 @@ export async function launchExecutionSessionThroughOpenCode(
   } catch (err) {
     const message = err instanceof Error ? err.message : 'OpenCode could not be launched.';
     await appendSessionEvent(projectId, sessionId, 'runtime_failure', message, 'opencode');
-    await finishExecutionSession(projectId, sessionId, 'failed');
+    if (finalizeOnFailure) await finishExecutionSession(projectId, sessionId, 'failed');
     throw err;
   }
 }

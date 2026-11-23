@@ -125,6 +125,8 @@ export interface PreExecutionSelectionMetadata {
   finalModel: string;
   primarySkipped: boolean;
   reason: string;
+  historyAdjusted?: boolean;
+  historyReason?: string | null;
 }
 
 export interface PreExecutionSelection extends ResolvedExecutionSelection {

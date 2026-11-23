@@ -83,6 +83,16 @@ fn is_openai_endpoint(base: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn is_omniroute_endpoint(base: &str) -> bool {
+    url::Url::parse(base)
+        .ok()
+        .map(|url| {
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+                && url.port() == Some(20128)
+        })
+        .unwrap_or(false)
+}
+
 /// OpenAI-compatible chat completions body. `response_format` is included
 /// only when JSON mode is explicitly on (see docs/DEEPSEEK_INTEGRATION.md).
 #[cfg(test)]
@@ -246,9 +256,16 @@ pub async fn send_chat_with_options(
         temperature,
         max_tokens,
         json_mode_on,
-        is_openai_endpoint(&base),
+        is_openai_endpoint(&base) || is_omniroute_endpoint(&base),
         reasoning_effort,
     );
+    let body = if is_omniroute_endpoint(&base) {
+        let mut body = body;
+        body["stream"] = serde_json::json!(false);
+        body
+    } else {
+        body
+    };
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(timeout_ms.max(1)))
@@ -401,6 +418,23 @@ mod tests {
         assert_eq!(body["reasoning_effort"], "high");
         assert!(body.get("max_tokens").is_none());
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn omniroute_body_omits_temperature_for_upstream_reasoning_models() {
+        let base = "http://localhost:20128/v1";
+        assert!(is_omniroute_endpoint(base));
+        let body = build_body_for_endpoint(
+            "openai/gpt-5.6-luna",
+            &message(),
+            0.2,
+            200,
+            false,
+            is_omniroute_endpoint(base),
+            Some("none"),
+        );
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["max_completion_tokens"], 200);
     }
 
     #[tokio::test]

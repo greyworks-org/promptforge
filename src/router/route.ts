@@ -15,6 +15,8 @@ import type {
   TaskClassification,
 } from './types';
 import { classifyTask } from './classify';
+import type { HistoricalExecutionOutcome } from './performance';
+import { historicalPerformanceSignal, historicalReason } from './performance';
 
 /**
  * Deterministic routing recommendation (Phase 1 intent routing).
@@ -134,6 +136,7 @@ function selectionReason(
   primaryModel: string,
   primaryState: ModelAvailabilityState,
   classification: TaskClassification | null,
+  historyReason: string | null = null,
 ): string {
   const selectedLabel = catalogModel(selectedModel)?.displayName ?? selectedModel;
   const primaryLabel = catalogModel(primaryModel)?.displayName ?? primaryModel;
@@ -143,6 +146,7 @@ function selectionReason(
     : '';
   const suitability = classification?.flags.needsCoding ? 'suitable for this coding task' : 'suitable for this task';
   if (selectedModel !== primaryModel) {
+    if (historyReason !== null) return `${primaryLabel} reordered: ${historyReason} ${selectedLabel} selected.`;
     const skipReason = UNAVAILABLE_STATES.includes(primaryState) || !costSensitive
       ? availabilityReason(primaryState)
       : 'lower cost';
@@ -161,8 +165,12 @@ export function selectPreExecutionModel(input: {
   classification?: TaskClassification | null;
   availability: ModelAvailability[];
   configuredModelIds: string[];
+  historicalOutcomes?: HistoricalExecutionOutcome[];
 }): PreExecutionSelection | null {
-  const { explicit, recommendation, classification = null, availability, configuredModelIds } = input;
+  const {
+    explicit, recommendation, classification = null, availability, configuredModelIds,
+    historicalOutcomes = [],
+  } = input;
   const configured = new Set(configuredModelIds);
 
   if (explicit?.modelId) {
@@ -184,6 +192,8 @@ export function selectPreExecutionModel(input: {
       finalModel: explicit.modelId,
       primarySkipped: false,
       reason: `${catalogModel(explicit.modelId)?.displayName ?? explicit.modelId} selected by manual override.`,
+      historyAdjusted: false,
+      historyReason: null,
     };
     return { modelId: explicit.modelId, runtime, source: 'explicit', runtimeModelRef: explicit.runtimeModelRef ?? null, metadata };
   }
@@ -192,9 +202,27 @@ export function selectPreExecutionModel(input: {
     const candidateModels = [...new Set([recommendation.primaryModel, ...recommendation.fallbackModels])];
     const eligible = candidateModels.filter((modelId) => !UNAVAILABLE_STATES.includes(modelAvailability(modelId, availability)));
     if (eligible.length === 0) return null;
-    const selectedModel = eligible
-      .map((modelId) => ({ modelId, score: candidateScore(modelId, candidateModels.indexOf(modelId), candidateModels.length, classification) }))
-      .sort((left, right) => right.score - left.score || candidateModels.indexOf(left.modelId) - candidateModels.indexOf(right.modelId))[0].modelId;
+    const ranked = eligible.map((modelId) => {
+      const signal = classification === null ? null : historicalPerformanceSignal(modelId, classification, historicalOutcomes);
+      return {
+        modelId,
+        baseScore: candidateScore(modelId, candidateModels.indexOf(modelId), candidateModels.length, classification),
+        historicalScore: signal?.score ?? 0,
+        signal,
+      };
+    });
+    const baseWinner = [...ranked].sort(
+      (left, right) => right.baseScore - left.baseScore || candidateModels.indexOf(left.modelId) - candidateModels.indexOf(right.modelId),
+    )[0];
+    const winner = [...ranked].sort(
+      (left, right) => right.baseScore + right.historicalScore - (left.baseScore + left.historicalScore)
+        || candidateModels.indexOf(left.modelId) - candidateModels.indexOf(right.modelId),
+    )[0];
+    const historyAdjusted = winner.modelId !== baseWinner.modelId && winner.signal !== null;
+    const selectedModel = winner.modelId;
+    const winnerHistoryReason = historyAdjusted && winner.signal !== null
+      ? historicalReason(winner.signal, classification?.taskType ?? 'other')
+      : null;
     const primaryState = modelAvailability(recommendation.primaryModel, availability);
     const runtime = PROVIDER_RUNTIME[providerForModel(selectedModel) ?? ''] ?? 'codex';
     const metadata: PreExecutionSelectionMetadata = {
@@ -203,7 +231,9 @@ export function selectPreExecutionModel(input: {
       availability: availabilityMap(availability, candidateModels),
       finalModel: selectedModel,
       primarySkipped: selectedModel !== recommendation.primaryModel,
-      reason: selectionReason(selectedModel, recommendation.primaryModel, primaryState, classification),
+      reason: selectionReason(selectedModel, recommendation.primaryModel, primaryState, classification, winnerHistoryReason),
+      historyAdjusted,
+      historyReason: winnerHistoryReason,
     };
     return { modelId: selectedModel, runtime, source: 'router', runtimeModelRef: null, metadata };
   }
@@ -217,6 +247,8 @@ export function selectPreExecutionModel(input: {
     finalModel: fallback,
     primarySkipped: false,
     reason: `${catalogModel(fallback)?.displayName ?? fallback} selected as the configured fallback, ${availabilityReason(modelAvailability(fallback, availability))}.`,
+    historyAdjusted: false,
+    historyReason: null,
   };
   return {
     modelId: fallback,
@@ -383,6 +415,7 @@ export function recommendAndSelectExecutionPlan(
   rawText: string,
   configuredModelIds: string[],
   explicit: ExplicitSelection | null = null,
+  historicalOutcomes: HistoricalExecutionOutcome[] = [],
 ): ResolvedExecutionPlan {
   const availableModelIds = [...new Set(configuredModelIds)];
   const routed = recommendExecutionPlan(rawText, availableModelIds);
@@ -399,6 +432,7 @@ export function recommendAndSelectExecutionPlan(
       : [...new Set([routed.recommendation.primaryModel, ...routed.recommendation.fallbackModels])]
         .map((modelId) => ({ modelId, state: 'unknown' as const })),
     configuredModelIds: availableModelIds,
+    historicalOutcomes,
   });
 
   if (selection === null || !hasExplicitRuntime || manualRuntime === null || manualRuntime === undefined) {
@@ -440,8 +474,12 @@ export function resolveExecutionSelection(input: {
   defaultModelId: string;
   availableModelIds: string[];
   classification?: TaskClassification | null;
+  historicalOutcomes?: HistoricalExecutionOutcome[];
 }): ResolvedExecutionSelection | null {
-  const { explicit, recommendation, defaultModelId, availableModelIds, classification = null } = input;
+  const {
+    explicit, recommendation, defaultModelId, availableModelIds, classification = null,
+    historicalOutcomes = [],
+  } = input;
   const availability = recommendation === null
     ? availableModelIds.map((modelId): ModelAvailability => ({ modelId, state: 'available' }))
     : [...new Set([recommendation.primaryModel, ...recommendation.fallbackModels])]
@@ -460,6 +498,7 @@ export function resolveExecutionSelection(input: {
       classification,
       availability,
       configuredModelIds: availableModelIds,
+      historicalOutcomes,
     });
     if (selection === null || explicit?.modelId) return selection;
     return selection.modelId === recommendation?.primaryModel
@@ -472,6 +511,7 @@ export function resolveExecutionSelection(input: {
       recommendation: null,
       availability,
       configuredModelIds: [defaultModelId],
+      historicalOutcomes,
     });
     if (selection === null) return null;
     return {
@@ -485,5 +525,6 @@ export function resolveExecutionSelection(input: {
     recommendation: null,
     availability,
     configuredModelIds: availableModelIds,
+    historicalOutcomes,
   });
 }

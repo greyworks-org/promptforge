@@ -20,6 +20,7 @@ export interface TaskProgressSummaryData {
   model: string;
   gateway: 'Direct' | 'OmniRoute';
   fallback: string | null;
+  providerRetry: string | null;
 }
 
 function unique(items: string[]): string[] {
@@ -98,6 +99,35 @@ function fallbackText(event: SessionEvent | null): string | null {
   return `Fallback used: ${modelName(primary)} → ${modelName(finalModel)} (${fallbackReason(metadata.reason, availability)})`;
 }
 
+function providerRetryText(event: SessionEvent | null, session: ExecutionSession): string | null {
+  if (event?.kind !== 'runtime_launch') return null;
+  const rawAttempts = event.metadata.providerRetryAttempts;
+  if (!rawAttempts) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawAttempts);
+    if (!Array.isArray(parsed)) return null;
+    const attempts = parsed.filter((item): item is {
+      route?: { providerId?: unknown };
+      failureCode?: unknown;
+      succeeded?: unknown;
+    } => typeof item === 'object' && item !== null);
+    const failed = attempts.find((attempt) => attempt.succeeded === false);
+    const succeeded = attempts.find((attempt) => attempt.succeeded === true);
+    const failedProvider = typeof failed?.route?.providerId === 'string' ? failed.route.providerId : null;
+    const finalProvider = typeof succeeded?.route?.providerId === 'string'
+      ? succeeded.route.providerId
+      : null;
+    if (failed === undefined || failedProvider === null || finalProvider === null) return null;
+    const reason = typeof failed.failureCode === 'string'
+      ? fallbackReason(`skipped: ${failed.failureCode}`, undefined)
+      : 'provider failure';
+    const semanticModel = event.metadata.semanticModel || session.binding.modelId || 'selected model';
+    return `${modelName(semanticModel)} executed via ${finalProvider} after ${failedProvider} ${reason}.`;
+  } catch {
+    return null;
+  }
+}
+
 function currentActivity(input: TaskProgressSummaryInput): string {
   const latest = [...input.events].reverse().find((event) => [
     'runtime_failure', 'runtime_fallback', 'runtime_launch', 'tool_observation', 'assistant_note',
@@ -123,6 +153,7 @@ export function deriveTaskProgressSummary(input: TaskProgressSummaryInput): Task
   const total = completed.length + remaining.length;
   const started = startedEvent(input.events);
   const fallback = fallbackEvent(input.events);
+  const latestLaunch = [...input.events].reverse().find((event) => event.kind === 'runtime_launch') ?? null;
   const verified = unique(state.verificationEvidence.map((item) => item.fact));
   const now = currentActivity(input);
   const blocker = friendlyBlocker(state.currentBlocker ?? continuation?.blockers[0] ?? input.session.state.blockers[0] ?? null);
@@ -136,6 +167,7 @@ export function deriveTaskProgressSummary(input: TaskProgressSummaryInput): Task
     model: input.modelLabel || modelName(input.session.binding.modelId),
     gateway: gatewayName(fallback ?? started),
     fallback: fallbackText(fallback ?? started),
+    providerRetry: providerRetryText(latestLaunch, input.session),
   };
 }
 
@@ -161,6 +193,7 @@ export function TaskProgressSummary(input: TaskProgressSummaryInput) {
         <span className="font-medium text-zinc-700">Gateway</span>
         <span>{summary.gateway}</span>
         {summary.fallback && <><span className="font-medium text-zinc-700">Fallback used</span><span>{summary.fallback.replace(/^Fallback used:\s*/, '')}</span></>}
+        {summary.providerRetry && <><span className="font-medium text-zinc-700">Provider route</span><span>{summary.providerRetry}</span></>}
       </div>
     </section>
   );

@@ -1,17 +1,17 @@
 import { executeSessionViaGateway } from '../gateway/executeSession';
 import { invokeIpc } from '../ipc';
 import { availableCatalogModelIds } from '../router/route';
-import { appendSessionEvent, finishExecutionSession, renderSessionTask, startExecutionSession, updateSessionState } from '../sessions/executionSessionService';
+import { appendSessionEvent, finishExecutionSession, renderSessionTask, startExecutionSession, updateSessionInstruction, updateSessionState } from '../sessions/executionSessionService';
 import type { ExecutionSession } from '../sessions/types';
-import { readTextFile } from '../services/projectFs';
 import { getActiveProject, getProjectByRepoPath } from '../services/projectsService';
 import { listProfiles } from '../services/settingsService';
 import { detectRuntime } from '../services/runtimeService';
 
-export const LIVE_SMOKE_INSTRUCTION = 'Inspect the active project and return its package name. Do not modify files.';
+export const LIVE_SMOKE_MARKER = 'PROMPTFORGE_SMOKE_OK';
+export const LIVE_SMOKE_INSTRUCTION = `Inspect the active project and reply with exactly: ${LIVE_SMOKE_MARKER}. Do not modify files.`;
 
 export interface LiveSmokeVerification {
-  expectedPackageName: string;
+  expectedMarker: string;
   matched: boolean;
   evidence: string;
 }
@@ -24,26 +24,22 @@ export interface LiveSmokeResult {
   configuredProviderIds: string[];
   selectedModel: string | null;
   finalModel: string | null;
+  actualModelRef: string | null;
   gateway: string;
   response: string;
   verification: LiveSmokeVerification;
   taskState: 'completed' | 'failed';
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function verifyPackageName(response: string, expectedPackageName: string): LiveSmokeVerification {
-  const expected = expectedPackageName.trim();
-  const matched = expected !== ''
-    && new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(expected)}(?:$|[^a-z0-9_-])`, 'i').test(response);
+export function verifySmokeMarker(response: string, expectedMarker = LIVE_SMOKE_MARKER): LiveSmokeVerification {
+  const expected = expectedMarker.trim();
+  const matched = response.trim() === expected;
   return {
-    expectedPackageName: expected,
+    expectedMarker: expected,
     matched,
     evidence: matched
-      ? `Response contained the active project's package name '${expected}'.`
-      : `Response did not contain the active project's package name '${expected}'.`,
+      ? `Response matched the exact smoke marker '${expected}'.`
+      : `Response did not exactly match the smoke marker '${expected}'.`,
   };
 }
 
@@ -79,12 +75,8 @@ export async function runDevelopmentLiveSmoke(repoPath?: string): Promise<LiveSm
     throw new Error(runtime.error ?? 'OpenCode runtime is unavailable for the live smoke.');
   }
 
-  const packageJson = JSON.parse(await readTextFile(project.id, 'package.json')) as { name?: unknown };
-  if (typeof packageJson.name !== 'string' || packageJson.name.trim() === '') {
-    throw new Error('The active project package.json has no usable name.');
-  }
-
   const session = await startExecutionSession({ projectId: project.id, runtime: 'opencode', task: null });
+  await updateSessionInstruction(project.id, session.id, LIVE_SMOKE_INSTRUCTION);
   const prompt = await renderSessionTask(project.id, session.id, LIVE_SMOKE_INSTRUCTION);
   try {
     const execution = await executeSessionViaGateway({
@@ -95,7 +87,7 @@ export async function runDevelopmentLiveSmoke(repoPath?: string): Promise<LiveSm
       captureResponse: true,
     });
     const response = execution.response ?? '';
-    const verification = verifyPackageName(response, packageJson.name);
+    const verification = verifySmokeMarker(response);
     const state = smokeState(session, verification);
     await updateSessionState(project.id, session.id, state);
     await appendSessionEvent(
@@ -107,7 +99,7 @@ export async function runDevelopmentLiveSmoke(repoPath?: string): Promise<LiveSm
       {
         smoke: 'development-live',
         verification: verification.matched ? 'PASS' : 'FAIL',
-        expectedPackageName: verification.expectedPackageName,
+        expectedMarker: verification.expectedMarker,
         selectedModel: execution.finalModel ?? execution.requestedModel ?? '',
         gateway: execution.gateway,
       },
@@ -125,6 +117,7 @@ export async function runDevelopmentLiveSmoke(repoPath?: string): Promise<LiveSm
       configuredProviderIds: [...new Set(profiles.map((profile) => profile.providerId).filter((id): id is string => id !== undefined))],
       selectedModel: execution.requestedModel,
       finalModel: execution.finalModel,
+      actualModelRef: execution.executionModelRef,
       gateway: execution.gateway,
       response,
       verification,
@@ -152,6 +145,7 @@ export function liveSmokeReport(result: LiveSmokeResult): Record<string, string>
     configuredProviderIds: result.configuredProviderIds.join(','),
     selectedModel: result.selectedModel ?? '',
     finalModel: result.finalModel ?? '',
+    actualModelRef: result.actualModelRef ?? '',
     gateway: result.gateway,
     response: result.response.slice(0, 500),
     verification: result.verification.matched ? 'PASS' : 'FAIL',

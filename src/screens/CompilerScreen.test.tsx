@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   readTextFile: vi.fn(),
   compilerIntelligenceSummary: vi.fn(),
   recommendNextTask: vi.fn(),
+  listModelPerformanceHistory: vi.fn(),
 }));
 
 vi.mock('../compiler/pipeline', () => ({ runPipeline: mocks.runPipeline }));
@@ -46,6 +47,7 @@ vi.mock('../services/projectIntelligenceService', () => ({
   compilerIntelligenceSummary: mocks.compilerIntelligenceSummary,
   recommendNextTask: mocks.recommendNextTask,
 }));
+vi.mock('../services/performanceHistory', () => ({ listModelPerformanceHistory: mocks.listModelPerformanceHistory }));
 vi.mock('../sessions/executionSessionService', () => ({ ensureExecutionSession: mocks.ensureExecutionSession }));
 
 import { CompilerScreen } from './CompilerScreen';
@@ -97,6 +99,7 @@ beforeEach(() => {
   mocks.readTextFile.mockResolvedValue('');
   mocks.compilerIntelligenceSummary.mockReturnValue(null);
   mocks.recommendNextTask.mockResolvedValue({ intelligence: null, recommendation: null });
+  mocks.listModelPerformanceHistory.mockResolvedValue([]);
   mocks.runPipeline.mockResolvedValue({
     status: 'done', taskSpec, compilerOutput: null, blockingQuestions: [], blockingRounds: 0,
     error: null, callCount: 1, contextSent: 'Fix the login bug and add tests.', rawRequest: 'Fix the login bug and add tests.', answers: [],

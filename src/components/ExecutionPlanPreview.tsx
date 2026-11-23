@@ -3,6 +3,7 @@ import type { ProviderProfile } from '../schemas/providerProfile';
 import { catalogModel } from '../models/catalog';
 import { availableCatalogModelIds, recommendAndSelectExecutionPlan } from '../router/route';
 import type { ExplicitSelection, RouterFlags } from '../router/types';
+import type { HistoricalExecutionOutcome } from '../router/performance';
 
 /**
  * Execution-plan preview (Phase 1 intent routing).
@@ -41,14 +42,16 @@ export interface ExecutionPlanPreviewProps {
   profiles: ProviderProfile[];
   /** Current explicit model/runtime choices, when the user supplied them. */
   explicitSelection?: ExplicitSelection | null;
+  /** Compact project-scoped outcomes used only to rank approved candidates. */
+  historicalOutcomes?: HistoricalExecutionOutcome[];
 }
 
-export function ExecutionPlanPreview({ rawRequest, profiles, explicitSelection = null }: ExecutionPlanPreviewProps) {
+export function ExecutionPlanPreview({ rawRequest, profiles, explicitSelection = null, historicalOutcomes = [] }: ExecutionPlanPreviewProps) {
   const plan = useMemo(() => {
     if (rawRequest.trim().length < 6) return null;
     const available = availableCatalogModelIds(profiles);
-    return { available, ...recommendAndSelectExecutionPlan(rawRequest, available, explicitSelection) };
-  }, [rawRequest, profiles, explicitSelection]);
+    return { available, ...recommendAndSelectExecutionPlan(rawRequest, available, explicitSelection, historicalOutcomes) };
+  }, [rawRequest, profiles, explicitSelection, historicalOutcomes]);
 
   if (plan === null) return null;
 

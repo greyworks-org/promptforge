@@ -116,6 +116,23 @@ describe('TaskProgressSummary', () => {
     expect(summary.fallback).toBe('Fallback used: Luna 5.6 High → Qwen 3.8 Max (quota exhausted)');
   });
 
+  it('shows provider retry only when OmniRoute changes provider route', () => {
+    const launch: SessionEvent = {
+      id: 'launch-provider-retry', sessionId: 'session-progress', projectId: 'project-progress', kind: 'runtime_launch', runtime: 'opencode',
+      content: 'Gateway execution submitted.',
+      metadata: {
+        semanticModel: 'gemini-3.1-pro-preview',
+        providerRetryAttempts: JSON.stringify([
+          { route: { providerId: 'provider-a' }, failureCode: 'QUOTA_EXHAUSTED', succeeded: false },
+          { route: { providerId: 'provider-b' }, failureCode: null, succeeded: true },
+        ]),
+      },
+      createdAt: '2026-08-25T00:00:02Z',
+    };
+    const summary = deriveTaskProgressSummary({ session: session(), events: [started({ gateway: 'omniroute' }), launch] });
+    expect(summary.providerRetry).toBe('Gemini 3.1 Pro Preview executed via provider-b after provider-a quota exhausted.');
+  });
+
   it('reflects updated task state in the rendered summary', () => {
     const first = session();
     const view = render(<TaskProgressSummary session={first} events={[started(), activity()]} modelLabel="Codex" />);

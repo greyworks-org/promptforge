@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { executeWithApprovedFallback, prepareGatewayExecution } from '../services/providerGateway';
+import { executeWithApprovedFallback, prepareGatewayExecution } from '../gateway/providerGateway';
 import {
   MAX_TASK_STATE_CHARS,
   createTaskState,
