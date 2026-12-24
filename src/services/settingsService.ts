@@ -24,7 +24,7 @@ const LEGACY_STORAGE_KEY = 'promptforge.settings.providerProfile.v1';
 export const providerProfilesStoreSchema = z
   .object({
     active: z.string().min(1),
-    profiles: z.record(providerProfileSchema),
+    profiles: z.record(z.string(), providerProfileSchema),
     selectedModelId: z.string().min(1).default(AUTOMATIC_MODEL_ID),
   })
   .strict();

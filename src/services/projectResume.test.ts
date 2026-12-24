@@ -135,6 +135,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   setProjectDb(null);
   setHistoryDb(null);

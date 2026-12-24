@@ -68,6 +68,7 @@ function omniGateway(): OmniRouteGateway {
 }
 
 beforeEach(() => {
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.stubGlobal('fetch', vi.fn(async () => {

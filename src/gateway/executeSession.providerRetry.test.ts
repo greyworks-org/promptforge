@@ -28,10 +28,9 @@ vi.mock('../sessions/executionSessionService', () => ({
   launchExecutionSessionThroughOpenCode: vi.fn(),
 }));
 vi.mock('./omniRouteGateway', () => ({
-  OmniRouteGateway: vi.fn().mockImplementation(() => ({
-    submit: mocks.gatewaySubmit,
-    availability: vi.fn(),
-  })),
+  OmniRouteGateway: vi.fn().mockImplementation(function () {
+    return { submit: mocks.gatewaySubmit, availability: vi.fn() };
+  }),
 }));
 
 import { executeSessionViaGateway } from './executeSession';
