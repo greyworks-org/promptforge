@@ -162,6 +162,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   setHistoryDb(null);
   setMemoryDb(null);

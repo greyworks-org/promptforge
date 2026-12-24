@@ -123,6 +123,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.resetAllMocks();
   vi.restoreAllMocks();
   setDbForTests(null);
   setProjectDb(null);
